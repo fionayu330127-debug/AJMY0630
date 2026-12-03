@@ -730,7 +730,7 @@ function renderMaterials(){
         <div class="card-meta"><span class="tag">${v.tag}</span><span>${v.folder || '未分类'}</span></div>
         <div class="card-actions">
           <button class="btn btn-secondary btn-sm" style="flex:1" onclick="switchPage('mix')">用于混剪</button>
-          <button class="btn btn-danger btn-sm" onclick="removeMaterial('video',${v.id})">${TRASH_ICON}</button>
+          <button type="button" class="btn btn-danger btn-sm" title="删除视频" onclick="removeMaterial('video',decodeURIComponent('${encodeJsArg(v.id)}'))">${TRASH_ICON}</button>
         </div>
       </div>
     </div>
@@ -749,7 +749,7 @@ function renderMaterials(){
       </div>
       <div class="wave">${waveBars(m.id)}</div>
       <div class="music-dur">${m.dur}</div>
-      <button class="btn btn-danger btn-sm" onclick="removeMaterial('music',${m.id})">${TRASH_ICON}</button>
+      <button type="button" class="btn btn-danger btn-sm" title="删除素材" onclick="removeMaterial('music',decodeURIComponent('${encodeJsArg(m.id)}'))">${TRASH_ICON}</button>
     </div>
   `).join('') || emptyHtml('music');
 }
@@ -863,13 +863,6 @@ function emptyHtml(kind){
   const label = kind==='video' ? '视频素材' : '音乐素材';
   return `<div class="empty" style="grid-column:1/-1;">${VIDEO_ICON.replace('currentColor','#cbd5e1')}<p>暂无${label}，点击上方按钮上传</p></div>`;
 }
-function removeMaterial(type, id){
-  state.materials[type] = state.materials[type].filter(m=>m.id!==id);
-  if(type==='video') saveVideoLibrary();
-  renderMaterials();
-  toast('已删除');
-}
-
 /* Upload modal */
 function openUploadModal(type){
   state.uploadTargetType = type;
@@ -936,15 +929,17 @@ function createMaterialFolder(){
   renderMaterials();
 }
 async function removeMaterial(type, id){
+  const kind = type==='music' ? '该音乐素材' : '该视频素材';
+  if(!confirm('确定删除'+kind+'？此操作不可恢复。')) return;
   try {
     await aiVideoApi('/api/ai-video/materials/'+type+'/'+encodeURIComponent(id), {method:'DELETE'});
+    state.materials[type] = state.materials[type].filter(item=>String(item.id)!==String(id));
+    if(type==='video') saveVideoLibrary();
+    renderMaterials();
+    toast('已删除');
   } catch(error) {
-    if(!String(id).startsWith('demo-')) toast('删除失败：'+error.message);
+    toast('删除失败：'+error.message);
   }
-  state.materials[type] = state.materials[type].filter(item=>String(item.id)!==String(id));
-  if(type==='video') saveVideoLibrary();
-  renderMaterials();
-  toast('已删除');
 }
 function mockPickFiles(){
   document.getElementById('uploadFileInput').click();
@@ -1020,6 +1015,7 @@ function renderProducts(){
   `;
 }
 function escapeAttr(s){ return s.replace(/'/g,"\\'"); }
+function encodeJsArg(value){ return encodeURIComponent(String(value ?? '')).replace(/'/g,'%27'); }
 function openModal(id){ document.getElementById(id).classList.add('show'); }
 function confirmCreateFolder(){
   const name = document.getElementById('folderNameInput').value.trim();
@@ -1048,6 +1044,7 @@ function openFolder(name){
         <div class="card-meta"><span>${v.date}</span></div>
         <div class="card-actions">
           <button class="btn btn-secondary btn-sm" style="flex:1" onclick="downloadVideo('${escapeAttr(v.url || '')}','${escapeAttr(v.name || '混剪成品.mp4')}')">${DL_ICON} 下载</button>
+          <button type="button" class="btn btn-danger btn-sm" title="删除视频" onclick="removeProduct(decodeURIComponent('${encodeJsArg(name)}'),decodeURIComponent('${encodeJsArg(v.id)}'))">${TRASH_ICON}</button>
         </div>
       </div>
     </div>
@@ -1055,6 +1052,20 @@ function openFolder(name){
 }
 function backToFolders(){ renderProducts(); }
 
+async function removeProduct(folder, id){
+  if(!folder || id===undefined || id===null || id===''){ toast('无法删除：成品信息不完整'); return; }
+  if(!confirm('确定删除该成品视频？此操作不可恢复。')) return;
+  try {
+    await aiVideoApi('/api/ai-video/products/'+encodeURIComponent(folder)+'/'+encodeURIComponent(id), {method:'DELETE'});
+    if(Array.isArray(state.products[folder])){
+      state.products[folder] = state.products[folder].filter(item=>String(item.id)!==String(id));
+    }
+    openFolder(folder);
+    toast('已删除');
+  } catch(error) {
+    toast('删除失败：'+error.message);
+  }
+}
 function downloadVideo(url, name){
   if(!url){ toast('视频地址不存在'); return; }
   const link = document.createElement('a');

@@ -124,6 +124,27 @@ const AI_VIDEO_FONT = [
   'C:/Windows/Fonts/msyh.ttc',
 ].find((file) => fs.existsSync(file)) || '';
 
+function aiVideoProductStoredName(product) {
+  if (!product) return '';
+  if (product.file) return path.basename(String(product.file));
+  const encoded = String(product.url || '').split('?')[0].split('/').pop();
+  if (!encoded) return '';
+  try {
+    return path.basename(decodeURIComponent(encoded));
+  } catch {
+    return path.basename(encoded);
+  }
+}
+
+function aiVideoProductFilePath(product) {
+  const storedName = aiVideoProductStoredName(product);
+  if (!storedName) return null;
+  const target = path.resolve(AI_VIDEO_OUTPUT_DIR, storedName);
+  const root = path.resolve(AI_VIDEO_OUTPUT_DIR);
+  if (target === root || !target.startsWith(`${root}${path.sep}`)) return null;
+  return target;
+}
+
 function aiVideoMaterialPath(material) {
   const encoded = String(material?.url || '').split('/').pop();
   const storedName = material?.file_name || (encoded ? decodeURIComponent(encoded) : '');
@@ -1020,6 +1041,30 @@ app.post('/api/ai-video/products/:folder', async (req, res) => {
   }
   await writeAiVideoStore(store);
   res.status(201).json({ ok: true, product: result });
+});
+
+app.delete('/api/ai-video/products/:folder/:id', async (req, res) => {
+  const user = await getSessionUser(req);
+  if (!user) return sendError(res, 401, '未登录');
+  const folder = String(req.params.folder || '').trim();
+  const id = String(req.params.id || '').trim();
+  if (!folder || !id) return sendError(res, 400, '成品信息不完整');
+  const store = await readAiVideoStore();
+  const list = store.products?.[folder];
+  if (!Array.isArray(list)) return sendError(res, 404, '成品不存在');
+  const index = list.findIndex((item) => String(item.id) === id);
+  if (index < 0) return sendError(res, 404, '成品不存在');
+  const [product] = list.splice(index, 1);
+  const storedName = aiVideoProductStoredName(product);
+  const stillUsed = Object.values(store.products || {}).some((items) =>
+    (items || []).some((item) => aiVideoProductStoredName(item) === storedName)
+  );
+  if (storedName && !stillUsed) {
+    const target = aiVideoProductFilePath(product);
+    if (target) await fsp.rm(target, { force: true });
+  }
+  await writeAiVideoStore(store);
+  res.json({ ok: true });
 });
 
 app.get('/api/ai-video/products/file/:file', async (req, res) => {
