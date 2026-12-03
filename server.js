@@ -35,6 +35,7 @@ const inventoryShipmentApp = require(path.join(INVENTORY_SHIPMENT_DIR, 'server.j
 const { createOperationCenter } = require(path.join(OPERATION_CENTER_DIR, 'server.js'));
 const { createVideoV2 } = require(path.join(__dirname, 'modules', 'ai-video-system', 'v2', 'server.js'));
 const aiVideoMixEngine = require(path.join(__dirname, 'modules', 'ai-video-system', 'mixEngine'));
+const { displayNameFromUpload, applyMaterialUpdate } = require(path.join(__dirname, 'modules', 'ai-video-system', 'materialMeta'));
 
 const app = express();
 const PORT = Number(process.env.PORT || 3001);
@@ -800,7 +801,9 @@ app.post('/api/ai-video/materials/:type/upload', async (req, res) => {
   if (contentLength > maxBytes) return sendError(res, 413, '文件超过大小限制');
 
   const id = crypto.randomUUID();
-  const fileName = safeFileName(decodeAiVideoHeader(req.headers['x-file-name'], 'upload.bin'));
+  const originalFileName = decodeAiVideoHeader(req.headers['x-file-name'], 'upload.bin');
+  const fileName = safeFileName(originalFileName);
+  const providedName = decodeAiVideoHeader(req.headers['x-material-name'] || req.headers['x-display-name'], '');
   const folder = decodeAiVideoHeader(req.headers['x-folder'], '未分类').trim() || '未分类';
   const tag = decodeAiVideoHeader(req.headers['x-tag']).trim();
   const dir = path.join(AI_VIDEO_UPLOAD_DIR, type);
@@ -817,7 +820,7 @@ app.post('/api/ai-video/materials/:type/upload', async (req, res) => {
     const store = await readAiVideoStore();
     const material = {
       id,
-      name: fileName,
+      name: displayNameFromUpload({ originalFileName, providedName }),
       file_name: `${id}-${fileName}`,
       type,
       folder: folder !== '未分类' ? folder : null,
@@ -859,6 +862,30 @@ app.delete('/api/ai-video/materials/:type/:id', async (req, res) => {
   await writeAiVideoStore(store);
   res.json({ ok: true });
 });
+
+async function updateAiVideoMaterial(req, res) {
+  const user = await getSessionUser(req);
+  if (!user) return sendError(res, 401, '未登录');
+  const type = ['video', 'music'].includes(req.params.type) ? req.params.type : null;
+  if (!type) return sendError(res, 400, '素材类型不正确');
+  const store = await readAiVideoStore();
+  const list = store.materials[type] || [];
+  const index = list.findIndex((item) => item.id === req.params.id);
+  if (index < 0) return sendError(res, 404, '素材不存在');
+  try {
+    const updated = applyMaterialUpdate(list[index], req.body || {});
+    list[index] = updated;
+    if (updated.tag && !store.tags[type].includes(updated.tag)) store.tags[type].push(updated.tag);
+    await writeAiVideoStore(store);
+    res.json({ ok: true, material: updated, tags: store.tags[type] });
+  } catch (error) {
+    if (error.statusCode) return sendError(res, error.statusCode, error.message);
+    throw error;
+  }
+}
+
+app.patch('/api/ai-video/materials/:type/:id', updateAiVideoMaterial);
+app.put('/api/ai-video/materials/:type/:id', updateAiVideoMaterial);
 
 app.post('/api/ai-video/copy-fission', async (req, res) => {
   const user = await getSessionUser(req);

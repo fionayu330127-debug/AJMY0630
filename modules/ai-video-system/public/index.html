@@ -167,6 +167,9 @@
     display:inline-block;font-size:10.5px;padding:1.5px 7px;border-radius:5px;background:var(--teal-50);color:var(--teal-600);font-weight:600;
   }
   .card-actions{display:flex;gap:5px;margin-top:8px;}
+  .tag-actions{display:flex;flex-wrap:wrap;gap:4px;margin:-4px 0 10px 0;}
+  .field-error{color:var(--rose);font-size:12px;margin:0 0 10px 0;}
+  .music-actions{display:flex;align-items:center;gap:6px;flex-shrink:0;}
 
   /* material grid variant selectable */
   .pick-card{cursor:pointer;}
@@ -493,7 +496,7 @@
     </div>
     <input type="file" id="uploadFileInput" multiple hidden>
     <div id="uploadFileHint" class="field-hint" style="margin-top:8px;"></div>
-    <input type="text" id="uploadNameInput" placeholder="素材名称（可选，默认自动命名）">
+    <input type="text" id="uploadNameInput" placeholder="素材名称（可选，默认使用上传文件的原名称）">
     <select id="uploadTagInput"></select>
     <div class="tag-actions">
       <button type="button" class="btn btn-ghost btn-sm" onclick="addUploadTag()">新增标签</button>
@@ -503,6 +506,26 @@
     <div class="modal-actions">
       <button class="btn btn-ghost" onclick="closeModal('uploadOverlay')">取消</button>
       <button class="btn btn-primary" onclick="confirmUpload()">确认上传</button>
+    </div>
+  </div>
+</div>
+
+<!-- ============ Edit Material Modal ============ -->
+<div class="overlay" id="editMaterialOverlay">
+  <div class="modal">
+    <h3 id="editMaterialTitle">编辑素材</h3>
+    <p class="sub">修改后的名称和标签会用于混剪匹配，不会改动磁盘上的原始文件。</p>
+    <input type="text" id="editMaterialNameInput" placeholder="请输入素材名称">
+    <select id="editMaterialTagInput"></select>
+    <div class="tag-actions">
+      <button type="button" class="btn btn-ghost btn-sm" onclick="addEditMaterialTag()">新增标签</button>
+      <button type="button" class="btn btn-ghost btn-sm" onclick="renameEditMaterialTag()">修改标签</button>
+      <button type="button" class="btn btn-ghost btn-sm" onclick="deleteEditMaterialTag()">删除标签</button>
+    </div>
+    <div id="editMaterialError" class="field-error" style="display:none"></div>
+    <div class="modal-actions">
+      <button class="btn btn-ghost" onclick="closeModal('editMaterialOverlay')">取消</button>
+      <button class="btn btn-primary" onclick="saveMaterialEdits()">保存</button>
     </div>
   </div>
 </div>
@@ -726,10 +749,11 @@ function renderMaterials(){
         <div class="dur-badge">${v.dur}</div>
       </div>
       <div class="card-body">
-        <div class="card-name">${v.name}</div>
-        <div class="card-meta"><span class="tag">${v.tag}</span><span>${v.folder || '未分类'}</span></div>
+        <div class="card-name">${escapeText(v.name || '')}</div>
+        <div class="card-meta"><span class="tag">${escapeText(v.tag || '')}</span><span>${escapeText(v.folder || '未分类')}</span></div>
         <div class="card-actions">
           <button class="btn btn-secondary btn-sm" style="flex:1" onclick="switchPage('mix')">用于混剪</button>
+          <button type="button" class="btn btn-secondary btn-sm" title="编辑名称和标签" onclick="openEditMaterial('video',decodeURIComponent('${encodeJsArg(v.id)}'))">编辑</button>
           <button type="button" class="btn btn-danger btn-sm" title="删除视频" onclick="removeMaterial('video',decodeURIComponent('${encodeJsArg(v.id)}'))">${TRASH_ICON}</button>
         </div>
       </div>
@@ -744,12 +768,15 @@ function renderMaterials(){
     <div class="music-row" id="mrow-${m.id}">
       <button class="play-btn" onclick="toggleMusic(${m.id})" id="mplay-${m.id}">${PLAY_ICON}</button>
       <div class="music-info">
-        <div class="music-name">${m.name}</div>
-        <div class="music-sub">${m.mood}</div>
+        <div class="music-name">${escapeText(m.name || '')}</div>
+        <div class="music-sub">${escapeText(m.mood || '')}</div>
       </div>
       <div class="wave">${waveBars(m.id)}</div>
       <div class="music-dur">${m.dur}</div>
-      <button type="button" class="btn btn-danger btn-sm" title="删除素材" onclick="removeMaterial('music',decodeURIComponent('${encodeJsArg(m.id)}'))">${TRASH_ICON}</button>
+      <div class="music-actions">
+        <button type="button" class="btn btn-secondary btn-sm" title="编辑名称和标签" onclick="openEditMaterial('music',decodeURIComponent('${encodeJsArg(m.id)}'))">编辑</button>
+        <button type="button" class="btn btn-danger btn-sm" title="删除素材" onclick="removeMaterial('music',decodeURIComponent('${encodeJsArg(m.id)}'))">${TRASH_ICON}</button>
+      </div>
     </div>
   `).join('') || emptyHtml('music');
 }
@@ -957,7 +984,7 @@ async function confirmUpload(){
     for(const file of files){
       const result = await aiVideoApi('/api/ai-video/materials/'+type+'/upload', {
         method:'POST',
-        headers:{'Content-Type':file.type || 'application/octet-stream', 'X-File-Name':encodeURIComponent(name || file.name), 'X-Folder':encodeURIComponent(type==='music' && state.activeMusicFolder !== '全部音乐' ? state.activeMusicFolder : folder), 'X-Tag':encodeURIComponent(tag)},
+        headers:{'Content-Type':file.type || 'application/octet-stream', 'X-File-Name':encodeURIComponent(file.name), 'X-Material-Name':encodeURIComponent(name), 'X-Folder':encodeURIComponent(type==='music' && state.activeMusicFolder !== '全部音乐' ? state.activeMusicFolder : folder), 'X-Tag':encodeURIComponent(tag)},
         body:file
       });
       const material = result.material;
@@ -984,10 +1011,145 @@ function randomDur(long){
 function closeModal(id){ document.getElementById(id).classList.remove('show'); }
 document.getElementById('uploadFileInput').addEventListener('change', event=>{
   pendingUploadFiles = Array.from(event.target.files || []);
+  const nameInput = document.getElementById('uploadNameInput');
+  if(pendingUploadFiles.length === 1){
+    nameInput.value = pendingUploadFiles[0].name;
+    nameInput.placeholder = '素材名称（可选，默认使用上传文件的原名称）';
+  } else if(pendingUploadFiles.length > 1){
+    nameInput.value = '';
+    nameInput.placeholder = '批量上传时留空，将分别使用各文件原名称';
+  } else {
+    nameInput.value = '';
+    nameInput.placeholder = '素材名称（可选，默认使用上传文件的原名称）';
+  }
   document.getElementById('uploadFileHint').textContent = pendingUploadFiles.length
     ? `已选择 ${pendingUploadFiles.length} 个文件：${pendingUploadFiles.map(file=>file.name).join('、')}`
     : '';
 });
+
+function showEditMaterialError(message){
+  const el = document.getElementById('editMaterialError');
+  if(!el) return;
+  if(!message){ el.style.display='none'; el.textContent=''; return; }
+  el.style.display='block';
+  el.textContent = message;
+}
+function renderEditMaterialTags(){
+  const type = state.editMaterialType;
+  const sel = document.getElementById('editMaterialTagInput');
+  if(!sel) return;
+  const tags = uploadTags(type);
+  const current = sel.dataset.current || '';
+  const options = [`<option value="">无标签</option>`].concat(
+    tags.map(tag=>`<option value="${escapeAttr(tag)}">${escapeText(tag)}</option>`)
+  );
+  if(current && !tags.includes(current)){
+    options.push(`<option value="${escapeAttr(current)}">${escapeText(current)}</option>`);
+  }
+  sel.innerHTML = options.join('');
+  sel.value = current;
+}
+function openEditMaterial(type, id){
+  const item = state.materials[type]?.find(entry=>String(entry.id)===String(id));
+  if(!item){ toast('素材不存在'); return; }
+  state.editMaterialType = type;
+  state.editMaterialId = id;
+  document.getElementById('editMaterialTitle').textContent = type==='music' ? '编辑音乐素材' : '编辑视频素材';
+  document.getElementById('editMaterialNameInput').value = item.name || '';
+  document.getElementById('editMaterialTagInput').dataset.current = item.tag || item.mood || '';
+  renderEditMaterialTags();
+  showEditMaterialError('');
+  openModal('editMaterialOverlay');
+}
+async function addEditMaterialTag(){
+  const type=state.editMaterialType, name=prompt('请输入新标签')?.trim();
+  if(!name) return;
+  try {
+    const result=await aiVideoApi('/api/ai-video/tags/'+type,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name})});
+    state.materialTags[type]=result.tags;
+    document.getElementById('editMaterialTagInput').dataset.current=name;
+    renderEditMaterialTags();
+    showEditMaterialError('');
+  } catch(error) {
+    showEditMaterialError(error.message);
+    toast('新增标签失败：'+error.message);
+  }
+}
+async function renameEditMaterialTag(){
+  const type=state.editMaterialType;
+  const oldName=document.getElementById('editMaterialTagInput').value;
+  const name=prompt('请输入新标签名称',oldName)?.trim();
+  if(!oldName || !name || name===oldName) return;
+  try {
+    const result=await aiVideoApi('/api/ai-video/tags/'+type,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({oldName,name})});
+    state.materialTags[type]=result.tags;
+    state.materials[type].forEach(item=>{
+      if(item.tag===oldName) item.tag=name;
+      if(type==='music' && item.mood===oldName) item.mood=name;
+    });
+    document.getElementById('editMaterialTagInput').dataset.current=name;
+    renderEditMaterialTags();
+    renderMaterials();
+    showEditMaterialError('');
+  } catch(error) {
+    showEditMaterialError(error.message);
+    toast('修改标签失败：'+error.message);
+  }
+}
+async function deleteEditMaterialTag(){
+  const type=state.editMaterialType;
+  const name=document.getElementById('editMaterialTagInput').value;
+  if(!name || !confirm(`确定删除标签“${name}”？已有素材上的该标签也会被清空。`)) return;
+  try {
+    const result=await aiVideoApi('/api/ai-video/tags/'+type+'/'+encodeURIComponent(name),{method:'DELETE'});
+    state.materialTags[type]=result.tags;
+    state.materials[type].forEach(item=>{
+      if(item.tag===name) item.tag='';
+      if(type==='music' && item.mood===name) item.mood='';
+    });
+    document.getElementById('editMaterialTagInput').dataset.current='';
+    renderEditMaterialTags();
+    renderMaterials();
+    showEditMaterialError('');
+  } catch(error) {
+    showEditMaterialError(error.message);
+    toast('删除标签失败：'+error.message);
+  }
+}
+async function saveMaterialEdits(){
+  const type=state.editMaterialType;
+  const id=state.editMaterialId;
+  const name=document.getElementById('editMaterialNameInput').value.trim();
+  const tag=document.getElementById('editMaterialTagInput').value.trim();
+  if(!name){ showEditMaterialError('请输入素材名称'); return; }
+  const button=document.querySelector('#editMaterialOverlay .btn-primary');
+  button.disabled=true;
+  showEditMaterialError('');
+  try {
+    const result=await aiVideoApi('/api/ai-video/materials/'+type+'/'+encodeURIComponent(id),{
+      method:'PATCH',
+      headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({name,tag})
+    });
+    const material=result.material;
+    if(Array.isArray(result.tags)) state.materialTags[type]=result.tags;
+    state.materials[type]=state.materials[type].map(item=>{
+      if(String(item.id)!==String(id)) return item;
+      const next={...item,...material,name:material.name,tag:material.tag};
+      if(type==='music') next.mood=material.tag || '';
+      return next;
+    });
+    if(type==='video') saveVideoLibrary();
+    closeModal('editMaterialOverlay');
+    renderMaterials();
+    toast('已保存');
+  } catch(error) {
+    showEditMaterialError(error.message || '保存失败');
+    toast('保存失败：'+(error.message || '保存失败'));
+  } finally {
+    button.disabled=false;
+  }
+}
 
 /* =====================================================================
    PAGE: 成品库
