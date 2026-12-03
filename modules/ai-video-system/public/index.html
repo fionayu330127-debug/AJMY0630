@@ -611,6 +611,8 @@ let state = {
     selectedVideos: [1,3,5,7],
     selectedMusic: [101],
     musicMode: 'manual',
+    subtitleRepair: 'auto',
+    narration: 'off',
     duration: 15,
     results: []
   },
@@ -1173,6 +1175,8 @@ function stepVideoHtml(){
     <div class="wizard-sub">选择用于混剪的素材，建议每类场景至少选择 2 段，便于 AI 尽量不重复地组合。也可直接上传新素材。</div>
     <div class="toolbar">
       <span class="field-hint">已选 ${w.selectedVideos.length} 段素材</span>
+      <button class="btn btn-secondary btn-sm" type="button" onclick="selectVisibleVideos(true)">全选当前</button>
+      <button class="btn btn-secondary btn-sm" type="button" onclick="selectVisibleVideos(false)">取消全选</button>
       <button class="btn btn-secondary btn-sm" onclick="openUploadModal('video')">${PLUS_ICON} 上传新素材</button>
     </div>
     <div class="field-label">选择素材文件夹</div>
@@ -1181,7 +1185,7 @@ function stepVideoHtml(){
     </div>
     <div class="grid" id="pickVideoGrid">
       ${visibleVideos.map(v=>`
-        <div class="card pick-card ${w.selectedVideos.includes(v.id)?'selected':''}" data-id="${v.id}">
+        <div class="card pick-card ${w.selectedVideos.some(id=>String(id)===String(v.id))?'selected':''}" data-id="${v.id}">
           <div class="thumb" style="background:${colorFor(v.id)}">
             ${VIDEO_ICON}
             <div class="check">${CHECK_ICON}</div>
@@ -1206,11 +1210,28 @@ function bindVideoPicker(){
     card.addEventListener('click', ()=>{
       const id = String(card.dataset.id);
       const w = state.wizard;
-      const idx = w.selectedVideos.indexOf(id);
+      const idx = w.selectedVideos.findIndex(v=>String(v)===id);
       if(idx>-1) w.selectedVideos.splice(idx,1); else w.selectedVideos.push(id);
       renderWizard();
     });
   });
+}
+function visibleWizardVideos(){
+  return state.wizardMaterialFolder==='全部素材'
+    ? state.materials.video
+    : state.materials.video.filter(v=>v.folder===state.wizardMaterialFolder);
+}
+function selectVisibleVideos(selectAll){
+  const w = state.wizard;
+  const visibleIds = visibleWizardVideos().map(v=>String(v.id));
+  const selected = new Set(w.selectedVideos.map(id=>String(id)));
+  if(selectAll){
+    visibleIds.forEach(id=>selected.add(id));
+  } else {
+    visibleIds.forEach(id=>selected.delete(id));
+  }
+  w.selectedVideos = [...selected];
+  renderWizard();
 }
 
 /* ---- Step 3: 音乐 + 时长 ---- */
@@ -1252,7 +1273,18 @@ function stepMusicHtml(){
       <option value="auto" ${w.subtitleRepair!=='none'?'selected':''}>自动识别字幕行数并近似修复</option>
       <option value="none" ${w.subtitleRepair==='none'?'selected':''}>不处理字幕</option>
     </select>
-    <div class="field-hint" style="margin-top:6px;">自动模式会抽帧识别中文字幕区域；原视频声音始终静音，避免保留中文配音。</div>
+    <div class="field-hint" style="margin-top:6px;">自动模式会识别并修补原片上的叠加字幕（保留包装文字），再烧录文案字幕；原视频声音始终静音。</div>
+
+    <div class="field-label">日语朗读</div>
+    <div class="row" style="margin:8px 0 8px;">
+      <label><input type="radio" name="narrationEnabled" ${w.narration==='off'?'checked':''} onchange="setNarrationEnabled(false)"> 不朗读</label>
+      <label style="margin-left:18px;"><input type="radio" name="narrationEnabled" ${w.narration!=='off'?'checked':''} onchange="setNarrationEnabled(true)"> 朗读</label>
+    </div>
+    ${w.narration==='off' ? '' : `<div class="row" style="margin:0 0 8px;">
+      <label><input type="radio" name="narrationVoice" ${w.narration!=='male'?'checked':''} onchange="setNarrationVoice('female')"> 女声</label>
+      <label style="margin-left:18px;"><input type="radio" name="narrationVoice" ${w.narration==='male'?'checked':''} onchange="setNarrationVoice('male')"> 男声</label>
+    </div>`}
+    <div class="field-hint">朗读使用日语女声 Nanami / 男声 Keita，需要服务器能访问语音服务。开启后背景音乐音量会固定降低，不会随朗读起伏。</div>
 
     <div class="wizard-footer">
       <button class="btn btn-secondary" onclick="prevStep()">上一步</button>
@@ -1280,12 +1312,20 @@ function setDuration(d){
   state.wizard.duration = d==='custom' ? 20 : d;
   renderWizard();
 }
+function setNarrationEnabled(on){
+  state.wizard.narration = on ? (state.wizard.narration==='male' ? 'male' : 'female') : 'off';
+  renderWizard();
+}
+function setNarrationVoice(voice){
+  state.wizard.narration = voice==='male' ? 'male' : 'female';
+  renderWizard();
+}
 
 /* ---- Step 4: 生成 ---- */
 function stepGenerateHtml(){
   const w = state.wizard;
-  const videos = state.materials.video.filter(v=>w.selectedVideos.includes(v.id));
-  const musics = state.materials.music.filter(m=>w.selectedMusic.includes(m.id));
+  const videos = state.materials.video.filter(v=>w.selectedVideos.some(id=>String(id)===String(v.id)));
+  const musics = state.materials.music.filter(m=>w.selectedMusic.some(id=>String(id)===String(m.id)));
 
   let plan = '';
   if(w.results.length===0){
@@ -1305,7 +1345,7 @@ function stepGenerateHtml(){
         }).join('')}
       </table>
       <div class="row" style="margin-top:16px;">
-        <span class="field-hint">时长 ${w.duration} 秒 · 共将生成 ${w.copies.length} 支视频</span>
+        <span class="field-hint">时长 ${w.duration} 秒 · 共将生成 ${w.copies.length} 支视频 · ${w.narration==='off'?'不朗读':(w.narration==='male'?'朗读（男声）':'朗读（女声）')}</span>
       </div>
       <div id="genProgressWrap"></div>
       <div class="wizard-footer">
@@ -1405,7 +1445,7 @@ function finishGenerate(){
 }
 function resetGenerate(){ state.wizard.results = []; renderWizard(); }
 function startNewMix(){
-  state.wizard = {step:1, sourceCopy:'', copyRequirements:'', copies:[], selectedVideos:[], selectedMusic:[], musicMode:'manual', subtitleRepair:'auto', duration:15, results:[]};
+  state.wizard = {step:1, sourceCopy:'', copyRequirements:'', copies:[], selectedVideos:[], selectedMusic:[], musicMode:'manual', subtitleRepair:'auto', narration:'off', duration:15, results:[]};
   renderWizard();
 }
 
@@ -1468,14 +1508,14 @@ async function startGenerate(){
   try {
     const created = await aiVideoApi('/api/ai-video/mix-jobs', {
       method:'POST', headers:{'Content-Type':'application/json'},
-      body:JSON.stringify({copies:w.copies, videoIds:w.selectedVideos, musicIds:w.selectedMusic, musicMode:w.musicMode, subtitleRepair:w.subtitleRepair, duration:w.duration})
+      body:JSON.stringify({copies:w.copies, videoIds:w.selectedVideos, musicIds:w.selectedMusic, musicMode:w.musicMode, subtitleRepair:w.subtitleRepair, narration:w.narration||'off', duration:w.duration})
     });
     const poll = async()=>{
       const job = await aiVideoApi('/api/ai-video/mix-jobs/'+encodeURIComponent(created.jobId));
       const fg = document.getElementById('progFg');
       const status = document.getElementById('progStatus');
       if(fg) fg.style.width = `${job.progress || 0}%`;
-      if(status) status.textContent = job.status==='completed' ? '视频已生成' : (job.status==='failed' ? job.error : '正在裁剪、拼接视频并处理背景音乐…');
+      if(status) status.textContent = job.status==='completed' ? '视频已生成' : (job.status==='failed' ? (job.error || '混剪失败') : (job.message || '正在按文案匹配镜头并混剪…'));
       if(job.status==='completed'){
         w.results = job.results || [];
         renderWizard();

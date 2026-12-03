@@ -34,6 +34,7 @@ const aiImageApp = require(path.join(AI_IMAGE_DIR, 'server.js'));
 const inventoryShipmentApp = require(path.join(INVENTORY_SHIPMENT_DIR, 'server.js'));
 const { createOperationCenter } = require(path.join(OPERATION_CENTER_DIR, 'server.js'));
 const { createVideoV2 } = require(path.join(__dirname, 'modules', 'ai-video-system', 'v2', 'server.js'));
+const aiVideoMixEngine = require(path.join(__dirname, 'modules', 'ai-video-system', 'mixEngine'));
 
 const app = express();
 const PORT = Number(process.env.PORT || 3001);
@@ -897,6 +898,18 @@ app.post('/api/ai-video/copy-fission', async (req, res) => {
   }
 });
 
+function describeAiVideoMaterial(item) {
+  const absPath = aiVideoMaterialPath(item);
+  return {
+    id: String(item.id),
+    path: absPath,
+    name: item.name || '',
+    file_name: item.file_name || item.name || '',
+    tags: item.tag || item.tags || [],
+    folder: item.folder || '',
+  };
+}
+
 app.post('/api/ai-video/mix-jobs', async (req, res) => {
   const user = await getSessionUser(req);
   if (!user) return sendError(res, 401, '未登录');
@@ -904,74 +917,82 @@ app.post('/api/ai-video/mix-jobs', async (req, res) => {
   const videoIds = Array.isArray(req.body.videoIds) ? req.body.videoIds.map(String) : [];
   const musicMode = req.body.musicMode === 'auto' ? 'auto' : 'manual';
   const subtitleRepair = ['auto', 'none'].includes(req.body.subtitleRepair) ? req.body.subtitleRepair : 'auto';
+  const narration = aiVideoMixEngine.normalizeNarration(req.body.narration, req.body.narrationVoice);
   const musicIds = Array.isArray(req.body.musicIds) ? req.body.musicIds.map(String) : [];
   const duration = Math.min(300, Math.max(3, Number(req.body.duration) || 15));
   if (!copies.length || !videoIds.length) return sendError(res, 400, '文案和视频素材不能为空');
   const store = await readAiVideoStore();
-  const videos = store.materials.video.filter((item) => videoIds.includes(String(item.id)));
-  let musics = store.materials.music.filter((item) => musicIds.includes(String(item.id)));
-  if (musicMode === 'auto' && !musics.length) {
-    const text = copies.join(' ').toLowerCase();
-    const ranked = store.materials.music.map((item) => {
-      const haystack = `${item.name || ''} ${item.tag || ''} ${item.mood || ''}`.toLowerCase();
-      const score = haystack.split(/[,，、\s-]+/).filter(Boolean).reduce((sum, word) => sum + (text.includes(word) ? 1 : 0), 0);
-      return { item, score };
-    }).sort((a, b) => b.score - a.score);
-    musics = ranked.length ? [ranked[0].item] : [];
-  }
-  if (musicMode === 'auto' && !musics.length) return sendError(res, 400, '音乐素材库没有可匹配的音乐');
-  const videoFiles = videos.map(aiVideoMaterialPath).filter(Boolean);
-  const musicFile = musics.length ? aiVideoMaterialPath(musics[0]) : null;
-  if (videoFiles.length !== videos.length) return sendError(res, 400, '所选视频必须是已上传到服务器的真实文件');
-  if (musics.length && !musicFile) return sendError(res, 400, '所选音乐必须是已上传到服务器的真实文件');
+  const videos = store.materials.video.filter((item) => videoIds.includes(String(item.id))).map(describeAiVideoMaterial);
+  const musics = store.materials.music.filter((item) => musicIds.includes(String(item.id))).map(describeAiVideoMaterial);
+  const allMusic = (store.materials.music || []).map(describeAiVideoMaterial).filter((item) => item.path);
+  if (!videos.length || videos.some((item) => !item.path)) return sendError(res, 400, '所选视频必须是已上传到服务器的真实文件');
+  if (musics.some((item) => !item.path)) return sendError(res, 400, '所选音乐必须是已上传到服务器的真实文件');
+  if (musicMode === 'auto' && !allMusic.length) return sendError(res, 400, '音乐素材库没有可匹配的音乐');
 
   const jobId = crypto.randomUUID();
   const selectedMusicIds = musics.map((item) => String(item.id));
-  const job = { id: jobId, status: 'queued', progress: 0, copies, videoIds, musicIds: selectedMusicIds, musicMode, subtitleRepair, duration, results: [], created_at: new Date().toISOString() };
+  const job = {
+    id: jobId, status: 'queued', progress: 0, message: '任务已创建，等待开始渲染…',
+    copies, videoIds, musicIds: selectedMusicIds, musicMode, subtitleRepair, narration, duration,
+    results: [], created_at: new Date().toISOString(),
+  };
   store.jobs[jobId] = job;
   await writeAiVideoStore(store);
-  setImmediate(() => runMixJob(jobId, videoFiles, musicFile).catch((error) => console.error('AI video mix job failed', error)));
+  const musicForEngine = musicMode === 'auto' ? allMusic : musics;
+  setImmediate(() => runMixJob(jobId, videos, musicForEngine).catch((error) => console.error('AI video mix job failed', error)));
   res.status(202).json({ jobId });
 });
 
-async function runMixJob(jobId, videoFiles, musicFile) {
+async function runMixJob(jobId, videoItems, musicItems) {
   const store = await readAiVideoStore();
   const job = store.jobs[jobId];
   if (!job) return;
-  const setJob = async (values) => {
-    const latest = await readAiVideoStore();
-    latest.jobs[jobId] = { ...latest.jobs[jobId], ...values };
-    await writeAiVideoStore(latest);
+  let persist = Promise.resolve();
+  const setJob = (values) => {
+    persist = persist.then(async () => {
+      const latest = await readAiVideoStore();
+      latest.jobs[jobId] = { ...latest.jobs[jobId], ...values };
+      await writeAiVideoStore(latest);
+    }).catch((error) => console.error('AI video mix job persist failed', error));
+    return persist;
   };
+  const workDir = path.join(AI_VIDEO_DATA_DIR, 'tmp', jobId);
+  const tempOutDir = path.join(workDir, 'out');
   try {
-    await setJob({ status: 'running', progress: 1 });
-    const subtitleAnalyses = job.subtitleRepair === 'none'
-      ? videoFiles.map(() => ({ found: false, lineCount: 0, method: 'disabled' }))
-      : await Promise.all(videoFiles.map((file) => analyzeSubtitleRegion(file)));
-    await setJob({ subtitleAnalyses, progress: 5 });
+    await fsp.mkdir(workDir, { recursive: true });
+    await fsp.mkdir(tempOutDir, { recursive: true });
     await fsp.mkdir(AI_VIDEO_OUTPUT_DIR, { recursive: true });
-    const results = [];
-    for (let i = 0; i < job.copies.length; i += 1) {
-      const resultId = crypto.randomUUID();
-      const fileName = `${resultId}.mp4`;
-      const outputFile = path.join(AI_VIDEO_OUTPUT_DIR, fileName);
-      await createMixedVideo({
-        jobId, index: i, videoFiles, musicFile, duration: job.duration, copyText: job.copies[i], subtitleAnalyses, subtitleRepair: job.subtitleRepair, outputFile,
-        updateProgress: async (part) => setJob({ progress: Math.min(99, Math.round((i / job.copies.length) * 100 + part / job.copies.length)) }),
-      });
-      results.push({
-        id: resultId,
-        name: `AI混剪_${i + 1}.mp4`,
-        url: `/api/ai-video/products/file/${fileName}`,
-        duration: job.duration,
-        copy: job.copies[i],
-        videoIds: job.videoIds,
-        music: job.musicIds[0] || '-',
-      });
-    }
-    await setJob({ status: 'completed', progress: 100, results, completed_at: new Date().toISOString() });
+    await setJob({ status: 'running', progress: 1, message: '正在启动混剪引擎…', error: '' });
+    const payload = aiVideoMixEngine.buildJobPayload({
+      copies: job.copies,
+      videos: videoItems,
+      music: musicItems,
+      musicMode: job.musicMode,
+      duration: job.duration,
+      subtitleRepair: job.subtitleRepair,
+      narration: job.narration,
+      workDir,
+      outputDir: tempOutDir,
+    });
+    const manifest = await aiVideoMixEngine.runMixEngine(payload, {
+      onProgress: (snap) => {
+        setJob({
+          status: 'running',
+          progress: Math.min(99, Number(snap.progress) || 10),
+          message: snap.message || '正在混剪…',
+        });
+      },
+    });
+    const results = aiVideoMixEngine.publishResultFiles(manifest, {
+      outputDir: AI_VIDEO_OUTPUT_DIR,
+      jobId,
+      publicPrefix: '/api/ai-video/products/file/',
+    });
+    await setJob({ status: 'completed', progress: 100, message: '视频已生成', error: '', results, completed_at: new Date().toISOString() });
   } catch (error) {
-    await setJob({ status: 'failed', progress: 100, error: error.message || '视频生成失败' });
+    await setJob({ status: 'failed', progress: 100, message: '混剪失败', error: error.message || '视频生成失败', results: [] });
+  } finally {
+    await fsp.rm(workDir, { recursive: true, force: true }).catch(() => {});
   }
 }
 

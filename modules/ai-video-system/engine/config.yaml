@@ -1,0 +1,91 @@
+# auto-mix-cut 默认配置
+# 路径均相对于项目根目录（本文件所在目录），也可用绝对路径。
+
+output:
+  width: 1080
+  height: 1920
+  fps: 30
+  target_duration_sec: 15
+  aspect: "9:16"
+  video_codec: libx264
+  audio_codec: aac
+  audio_bitrate: "192k"
+  crf: 20
+  preset: veryfast          # demo / 大批量可改为 ultrafast；成片质量可用 medium
+  pix_fmt: yuv420p
+  movflags: "+faststart"
+
+subtitles:
+  font_name: "Noto Sans CJK JP"
+  font_path: "/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc"
+  fonts_dir: "/usr/share/fonts/opentype/noto"
+  font_size: 72
+  outline: 6
+  shadow: 2
+  bold: true
+  alignment: 2              # 底部居中
+  margin_v: 200             # 避开短视频底部操作区
+  margin_l: 80
+  margin_r: 80
+  primary_color: "&H00FFFFFF"    # ASS: AABBGGRR，白
+  outline_color: "&H00101010"
+  back_color: "&H80000000"
+  max_chars_per_line: 12    # 全角上限（实际按像素宽度换行，不会超出画面）
+  max_lines: 3              # 长句最多折成几行；仍放不下时会略微缩小字号
+  min_font_size: 48
+  cover_mode: inpaint       # inpaint：去掉叠加字幕/标题并修补背景；band：旧的底部宽条模糊（不推荐）
+  cover_search_top_frac: 0.04
+  cover_min_center_frac: 0.0
+  cover_cluster_span_frac: 0.14
+  cover_overlay_score_min: 1.2
+  cover_dilate_px: 7
+  cover_inpaint_radius: 5
+  cover_temporal_window: 3
+  cover_bottom_frac: 0.34   # 仅 cover_mode=band 时使用
+  cover_min_frac: 0.18
+  cover_darken: 0.42
+
+bgm:
+  volume: 0.22
+  fade_in_sec: 0.4
+  fade_out_sec: 1.0
+  require_commercial_use: true
+
+# 日语朗读（工作台默认关闭）。男声 Keita、女声 Nanami，需联网。
+narration:
+  female_voice: ja-JP-NanamiNeural
+  male_voice: ja-JP-KeitaNeural
+  voice_volume: 1.0
+  bgm_volume: 0.18          # 朗读时 BGM 全程固定为此音量（小于旁白，不随朗读起伏）
+  max_rate_pct: 20
+  tail_pad_sec: 0.25
+  timeout_sec: 45
+
+matching:
+  prefer_shot_type: true
+  duration_tolerance_sec: 2.0
+  diversity_penalty: 0.7
+  min_clip_duration_sec: 0.8
+  allow_images_if_needed: true
+  # 同一镜头在一条成片里尽量不重复；同一批次里降低重复权重
+
+transitions:
+  type: auto                # auto：镜头类型与角色都变化时短淡入淡出，同类/同一角色硬切；也可强制 cut / fade
+  fade_sec: 0.12
+
+paths:
+  products: data/products
+  bgm: data/bgm
+  bgm_catalog: data/bgm/catalog.yaml
+  copy: data/copy
+  output: output
+  library: data/library
+
+# 预留：OpenAI 兼容接口。不配也可以完整运行（模板文案）。
+# 也可改用环境变量：AUTO_CUT_LLM_API_KEY / AUTO_CUT_LLM_BASE_URL / AUTO_CUT_LLM_MODEL
+llm:
+  enabled: false
+  api_key: ""
+  base_url: "https://api.openai.com/v1"
+  model: "gpt-4o-mini"
+  timeout_sec: 60

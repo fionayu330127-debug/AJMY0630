@@ -1,0 +1,8 @@
+# Python 3.11+ (on the Windows ERP dev PC: C:\Python311\python.exe)
+# Install on both the Windows dev tree and the Aliyun host during publish:
+#   python -m pip install -r requirements.txt
+pyyaml>=6.0
+pillow>=10.0
+opencv-python-headless>=4.8
+numpy>=1.24
+edge-tts>=6.1
