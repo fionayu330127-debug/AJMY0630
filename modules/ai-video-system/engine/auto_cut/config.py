@@ -277,16 +277,19 @@ def load_config(root: str | Path | None = None, config_path: str | Path | None =
     cfg.llm_enabled = bool(_deep_get(raw, "llm", "enabled", default=False))
     cfg.llm_api_key = str(
         os.environ.get("AUTO_CUT_LLM_API_KEY")
+        or os.environ.get("OPENAI_TEXT_API_KEY")
         or os.environ.get("OPENAI_API_KEY")
         or _deep_get(raw, "llm", "api_key", default="")
         or ""
     )
     cfg.llm_base_url = str(
         os.environ.get("AUTO_CUT_LLM_BASE_URL")
+        or os.environ.get("OPENAI_BASE_URL")
         or _deep_get(raw, "llm", "base_url", default=cfg.llm_base_url)
     )
     cfg.llm_model = str(
         os.environ.get("AUTO_CUT_LLM_MODEL")
+        or os.environ.get("OPENAI_TEXT_MODEL")
         or _deep_get(raw, "llm", "model", default=cfg.llm_model)
     )
     cfg.llm_timeout_sec = int(_deep_get(raw, "llm", "timeout_sec", default=cfg.llm_timeout_sec))

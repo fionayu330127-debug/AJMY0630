@@ -15,6 +15,9 @@
   服务重启会丢任务。
 - AI 模型接口为 OpenAI 兼容，配置变量：OPENAI_BASE_URL、OPENAI_TEXT_MODEL、
   OPENAI_VISION_MODEL、OPENAI_TEXT_API_KEY、OPENAI_VISION_API_KEY、OPENAI_API_KEY 等（只引用变量名）。
+  现网使用 CCTQ 中转站时，OPENAI_BASE_URL 应指向该中转站；密钥通常已写在
+  modules/ai-image-system/.env。主服务会在根目录 .env 缺项时复用这些变量（不覆盖已有值，
+  也不导入 PORT / DATABASE_URL）。发布脚本不携带 .env，公网机器也需要单独配置这些变量。
 - modules/ai-video-system/public/index.html 里存在旧的模拟函数和后方同名的真实函数，
   后声明的会覆盖前面的。修改前必须确认改的是最后生效的那个，并在任务中清理失效的旧函数。
 - 主库迁移目录 database/migrations 目前没有自动执行器；

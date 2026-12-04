@@ -23,6 +23,15 @@ const AI_VIDEO_STORE = path.join(AI_VIDEO_DATA_DIR, 'store.json');
 const AI_VIDEO_OUTPUT_DIR = path.join(AI_VIDEO_DATA_DIR, 'products');
 const execFileAsync = promisify(execFile);
 const INVENTORY_SHIPMENT_DIR = path.join(__dirname, 'inventory-shipment-system');
+const {
+  loadSharedAiModelEnv,
+  getAiTextModelConfig,
+  describeMissingAiTextModelConfig,
+  describeCopyFissionError,
+} = require(path.join(__dirname, 'modules', 'ai-video-system', 'loadSharedAiModelEnv'));
+// Reuse CCTQ/OpenAI settings already kept in the AI image module env.
+// Only fills missing model-related keys; never imports PORT or DATABASE_URL.
+loadSharedAiModelEnv(path.join(AI_IMAGE_DIR, '.env'));
 const express = require('express');
 process.env.TK_CREATOR_DATA_DIR ||= TK_DATA_DIR;
 const tkApp = require(path.join(TK_DIR, 'server.js'));
@@ -180,14 +189,15 @@ async function extractAiVideoFrame(file) {
 
 async function analyzeSubtitleRegion(file) {
   const fallback = { found: true, lineCount: 2, x: 0.06, y: 0.08, w: 0.88, h: 0.2, method: 'fallback', confidence: 0.2 };
-  const apiKey = process.env.OPENAI_VISION_API_KEY || process.env.OPENAI_API_KEY;
+  const textConfig = getAiTextModelConfig();
+  const apiKey = process.env.OPENAI_VISION_API_KEY || textConfig.apiKey;
   if (!apiKey) return fallback;
   try {
     const OpenAI = require('openai');
-    const client = new OpenAI({ apiKey, baseURL: process.env.OPENAI_BASE_URL || undefined });
+    const client = new OpenAI({ apiKey, baseURL: textConfig.baseURL || undefined });
     const image = (await extractAiVideoFrame(file)).toString('base64');
     const completion = await client.chat.completions.create({
-      model: process.env.OPENAI_VISION_MODEL || process.env.OPENAI_TEXT_MODEL || 'gpt-4o-mini',
+      model: process.env.OPENAI_VISION_MODEL || textConfig.configuredModel,
       temperature: 0,
       response_format: { type: 'json_object' },
       messages: [{
@@ -895,17 +905,14 @@ app.post('/api/ai-video/copy-fission', async (req, res) => {
   const style = String(req.body.style || '短视频口语化带货风格').trim();
   const count = Math.min(10, Math.max(1, Number.parseInt(req.body.count, 10) || 3));
   if (!sourceCopy) return sendError(res, 400, '请输入原始文案');
-  const apiKey = process.env.OPENAI_TEXT_API_KEY || process.env.OPENAI_API_KEY;
-  if (!apiKey) return sendError(res, 503, '未配置文案模型 API Key');
+  const textConfig = getAiTextModelConfig();
+  if (!textConfig.apiKey) return sendError(res, 503, describeMissingAiTextModelConfig());
   try {
     const OpenAI = require('openai');
-    const client = new OpenAI({ apiKey, baseURL: process.env.OPENAI_BASE_URL || undefined });
-    const configuredModel = process.env.OPENAI_TEXT_MODEL || 'gpt-4o-mini';
-    const fallbackModels = String(process.env.OPENAI_TEXT_FALLBACK_MODELS || 'gpt-5.6-luna,gpt-5.6-sol,gpt-5.6-terra')
-      .split(',').map((item) => item.trim()).filter(Boolean);
-    const models = [...new Set([configuredModel, ...fallbackModels])];
+    const client = new OpenAI({ apiKey: textConfig.apiKey, baseURL: textConfig.baseURL || undefined });
+    const models = textConfig.models;
     let completion;
-    let model = configuredModel;
+    let model = textConfig.configuredModel;
     let lastError;
     for (const candidate of models) {
       try {
@@ -926,7 +933,7 @@ app.post('/api/ai-video/copy-fission', async (req, res) => {
         if (![400, 404, 429, 500, 502, 503].includes(status)) throw error;
       }
     }
-    if (!completion) throw lastError || new Error('没有可用的文案模型');
+    if (!completion) throw lastError || new Error('找不到文案模型接口');
     const raw = completion.choices?.[0]?.message?.content || '{}';
     const parsed = JSON.parse(raw);
     const copies = Array.isArray(parsed.copies) ? parsed.copies.map((item) => String(item).trim()).filter(Boolean).slice(0, count) : [];
@@ -935,13 +942,7 @@ app.post('/api/ai-video/copy-fission', async (req, res) => {
   } catch (error) {
     console.error('AI video copy fission failed', error);
     const status = Number(error.status || error.statusCode || 0);
-    const message = status === 401 || status === 403
-      ? '文案模型鉴权失败，请检查 API Key'
-      : status === 429
-        ? '文案模型额度或频率受限，请稍后重试'
-        : status === 503
-          ? '当前文案模型没有可用通道，请检查 OPENAI_TEXT_MODEL 或备用模型配置'
-          : `文案生成失败：${error.message || '模型服务异常'}`;
+    const message = describeCopyFissionError(error, textConfig);
     sendError(res, status === 401 || status === 403 ? 502 : status === 429 ? 429 : 502, message);
   }
 });

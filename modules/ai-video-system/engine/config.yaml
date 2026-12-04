@@ -82,7 +82,9 @@ paths:
   library: data/library
 
 # 预留：OpenAI 兼容接口。不配也可以完整运行（模板文案）。
-# 也可改用环境变量：AUTO_CUT_LLM_API_KEY / AUTO_CUT_LLM_BASE_URL / AUTO_CUT_LLM_MODEL
+# 优先环境变量：AUTO_CUT_LLM_API_KEY / AUTO_CUT_LLM_BASE_URL / AUTO_CUT_LLM_MODEL
+# 其次复用 ERP/CCTQ 变量：OPENAI_TEXT_API_KEY 或 OPENAI_API_KEY、OPENAI_BASE_URL、OPENAI_TEXT_MODEL
+# 请把 base_url 指到中转站（不要只留官方 api.openai.com），密钥不要写进本文件。
 llm:
   enabled: false
   api_key: ""
