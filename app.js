@@ -1322,7 +1322,31 @@ function weeklyEmployeeView(payload) {
   `;
 }
 
+// Weekly report fields. Column names stay the same; only labels differ by format version.
+// format_version 1 (or missing) = legacy labels, 2 = new labels.
+const WEEKLY_FIELDS_LEGACY = [
+  ['work_content', '本周工作内容'],
+  ['new_skills', '本周新技能'],
+  ['shortcomings', '不足之处'],
+  ['needs', '需要公司协调或改进的'],
+  ['next_focus', '下周工作重点'],
+];
+const WEEKLY_FIELDS_NEW = [
+  ['work_content', '本周工作内容（量化数据，不要流水账）'],
+  ['new_skills', '本周碰到的问题（出错的、是否已解决）'],
+  ['shortcomings', '本周学到的新技能，解决了什么问题（根据各自岗位需求）'],
+  ['needs', '需要协调或改进的（工作中的难点）'],
+  ['next_focus', '其他'],
+];
+
+function weeklyFieldsFor(report, isNewReport) {
+  if (isNewReport) return WEEKLY_FIELDS_NEW;
+  return Number(report?.format_version) === 2 ? WEEKLY_FIELDS_NEW : WEEKLY_FIELDS_LEGACY;
+}
+
 function weeklyEmployeeForm(payload, report) {
+  const isExistingReport = Boolean(payload.my_report && payload.my_report.id);
+  const fields = weeklyFieldsFor(report, !isExistingReport);
   return `
     <form class="weekly-form" id="weeklyReportForm">
       <div class="weekly-status-card">
@@ -1332,11 +1356,7 @@ function weeklyEmployeeForm(payload, report) {
         </div>
         <button class="team-primary" type="submit">${payload.my_report ? '更新周报' : '提交周报'}</button>
       </div>
-      ${weeklyField('work_content', '本周工作内容', report.work_content)}
-      ${weeklyField('new_skills', '本周新技能', report.new_skills)}
-      ${weeklyField('shortcomings', '不足之处', report.shortcomings)}
-      ${weeklyField('needs', '需要公司协调或改进的', report.needs)}
-      ${weeklyField('next_focus', '下周工作重点', report.next_focus)}
+      ${fields.map(([name, label]) => weeklyField(name, label, report[name])).join('')}
       ${report.admin_comment ? `<div class="weekly-comment-readonly"><b>管理员点评</b><p>${escapeHtml(report.admin_comment)}</p></div>` : ''}
       <div class="error" id="weeklyError"></div>
     </form>
@@ -1392,6 +1412,7 @@ function weeklyAdminView(payload) {
 }
 
 function weeklyReportCard(report) {
+  const fields = weeklyFieldsFor(report, false);
   return `
     <article class="weekly-report-card">
       <div class="weekly-report-head">
@@ -1399,11 +1420,7 @@ function weeklyReportCard(report) {
         <button class="team-outline" data-save-weekly-comment="${Number(report.id)}" type="button">保存点评</button>
       </div>
       <div class="weekly-report-body">
-        <div><b>本周工作内容</b><p>${escapeHtml(report.work_content || '-')}</p></div>
-        <div><b>本周新技能</b><p>${escapeHtml(report.new_skills || '-')}</p></div>
-        <div><b>不足之处</b><p>${escapeHtml(report.shortcomings || '-')}</p></div>
-        <div><b>需要公司协调或改进的</b><p>${escapeHtml(report.needs || '-')}</p></div>
-        <div><b>下周工作重点</b><p>${escapeHtml(report.next_focus || '-')}</p></div>
+        ${fields.map(([name, label]) => `<div><b>${escapeHtml(label)}</b><p>${escapeHtml(report[name] || '-')}</p></div>`).join('')}
       </div>
       <label class="weekly-comment">
         <span>管理员点评</span>
@@ -1414,9 +1431,8 @@ function weeklyReportCard(report) {
 }
 
 function formatWeekShort(label) {
-  const parts = String(label || '').split(' 至 ');
-  if (parts.length !== 2) return String(label || '');
-  return `${formatMonthDay(parts[0])} - ${formatMonthDay(parts[1])}`;
+  // Show the full week range with 至, e.g. 2026-12-14 至 2026-12-20.
+  return String(label || '');
 }
 
 function formatMonthDay(value) {

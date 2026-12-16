@@ -387,6 +387,10 @@ async function ensureTeamSchema() {
     )
   `);
 
+  // Weekly report format version: 1 = legacy five fields, 2 = new five fields (since 2026-12-16).
+  // Existing rows keep the default 1, so previously submitted reports keep the old labels.
+  await query(`ALTER TABLE weekly_reports ADD COLUMN IF NOT EXISTS format_version SMALLINT NOT NULL DEFAULT 1`);
+
   await query(`
     CREATE TABLE IF NOT EXISTS ai_image_tasks (
       id SERIAL PRIMARY KEY,
@@ -471,7 +475,7 @@ function weekLabel(weekStart) {
   const start = new Date(`${weekStart}T00:00:00`);
   const end = new Date(start);
   end.setDate(start.getDate() + 6);
-  return `${dateOnly(start)} 鑷?${dateOnly(end)}`;
+  return `${dateOnly(start)} 至 ${dateOnly(end)}`;
 }
 
 function weekOptions(count = 16) {
@@ -1730,6 +1734,28 @@ app.patch('/api/team/members/:id/status', async (req, res) => {
   res.json({ ok: true });
 });
 
+// 管理员查看某周的提醒记录（只读）。
+app.get('/api/weekly-reports/reminders', async (req, res) => {
+  const user = await getSessionUser(req);
+  if (!user) return sendError(res, 401, '未登录');
+  if (user.role !== 'admin') return sendError(res, 403, '只有管理员可以查看');
+  const weekStart = String(req.query.week_start || dateOnly(mondayOfWeek())).slice(0, 10);
+  const pending = await listWeeklyReportReminderTargets(weekStart);
+  const { rows } = await query(`
+    SELECT rr.user_id, u.name, rr.wecom_userid, rr.status, rr.detail, rr.attempts, rr.updated_at
+    FROM weekly_report_reminders rr
+    JOIN users u ON u.id = rr.user_id
+    WHERE rr.week_start = $1
+    ORDER BY rr.user_id
+  `, [weekStart]);
+  res.json({
+    week_start: weekStart,
+    webhook_configured: Boolean(weeklyReportWebhook()),
+    pending_unsubmitted: pending,
+    reminders: rows,
+  });
+});
+
 app.get('/api/weekly-reports', async (req, res) => {
   const user = await getSessionUser(req);
   if (!user) return sendError(res, 401, '未登录');
@@ -1758,6 +1784,7 @@ app.get('/api/weekly-reports', async (req, res) => {
       r.shortcomings,
       r.needs,
       r.next_focus,
+      r.format_version,
       r.admin_comment,
       r.submitted_at,
       r.updated_at,
@@ -1834,13 +1861,23 @@ app.post('/api/weekly-reports', async (req, res) => {
   const needs = String(req.body.needs || '').trim();
   const nextFocus = String(req.body.next_focus || '').trim();
 
-  if (!workContent || !nextFocus) return sendError(res, 400, '请至少填写本周工作内容和下周工作重点');
+  // A new report uses the new format (2). Editing an existing report keeps that report's own format.
+  const { rows: existingRows } = await query(
+    'SELECT format_version FROM weekly_reports WHERE user_id = $1 AND week_start = $2',
+    [user.id, weekStart]
+  );
+  const formatVersion = existingRows[0] ? Number(existingRows[0].format_version || 1) : 2;
+  if (formatVersion >= 2) {
+    if (!workContent) return sendError(res, 400, '请至少填写本周工作内容（量化数据，不要流水账）');
+  } else if (!workContent || !nextFocus) {
+    return sendError(res, 400, '请至少填写本周工作内容和下周工作重点');
+  }
 
   const { rows } = await query(`
     INSERT INTO weekly_reports (
-      user_id, week_start, work_content, new_skills, shortcomings, needs, next_focus, submitted_at, updated_at
+      user_id, week_start, work_content, new_skills, shortcomings, needs, next_focus, format_version, submitted_at, updated_at
     )
-    VALUES ($1, $2, $3, $4, $5, $6, $7, now(), now())
+    VALUES ($1, $2, $3, $4, $5, $6, $7, 2, now(), now())
     ON CONFLICT (user_id, week_start) DO UPDATE SET
       work_content = excluded.work_content,
       new_skills = excluded.new_skills,
@@ -2147,6 +2184,189 @@ app.get('/api/amazon-ads/overview', async (req, res) => {
   }
 });
 
+
+// ─────────────────────────────────────────────────────────────
+// 周报提醒：每周日北京时间 18:00 起，给本周还没提交周报的在职员工发企微提醒。
+// 发送方式沿用项目现有的企业微信群机器人 webhook，并用员工资料里的 wecom_userid @ 到本人。
+// webhook 地址优先读环境变量 QYWX_WEEKLY_REPORT_WEBHOOK，未设置时使用奥吉米亚群机器人地址。
+// WEEKLY_REPORT_REMINDER_ENABLED=false 可关闭定时检查。
+// ─────────────────────────────────────────────────────────────
+// 周报提醒发到奥吉米亚企微群。环境变量 QYWX_WEEKLY_REPORT_WEBHOOK 优先；未设置时使用已确认的群机器人地址。
+const WEEKLY_REPORT_WEBHOOK_DEFAULT = 'https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=507bafaa-5d95-471b-98ba-7ab1871b7a1b';
+function weeklyReportWebhook() {
+  return String(process.env.QYWX_WEEKLY_REPORT_WEBHOOK || WEEKLY_REPORT_WEBHOOK_DEFAULT || '').trim();
+}
+const WEEKLY_REMINDER_CHECK_MS = 60 * 1000;
+let weeklyReminderTimer = null;
+let weeklyReminderRunning = false;
+
+function shanghaiClock(date = new Date()) {
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone: 'Asia/Shanghai',
+    year: 'numeric', month: '2-digit', day: '2-digit',
+    hour: '2-digit', minute: '2-digit', weekday: 'short', hourCycle: 'h23',
+  }).formatToParts(date);
+  const get = (type) => parts.find((part) => part.type === type)?.value || '';
+  return {
+    date: `${get('year')}-${get('month')}-${get('day')}`,
+    weekday: get('weekday'),
+    hour: Number(get('hour')),
+    minute: Number(get('minute')),
+  };
+}
+
+function shiftDateOnly(dateText, days) {
+  const d = new Date(`${dateText}T00:00:00Z`);
+  d.setUTCDate(d.getUTCDate() + days);
+  return d.toISOString().slice(0, 10);
+}
+
+// 只在周日北京时间 18:00 到 24:00 之间触发；返回本周周一，否则返回 null。
+function weeklyReminderDueWeek(date = new Date()) {
+  const clock = shanghaiClock(date);
+  if (clock.weekday !== 'Sun' || clock.hour < 18) return null;
+  return shiftDateOnly(clock.date, -6);
+}
+
+async function ensureWeeklyReminderSchema() {
+  await query(`
+    CREATE TABLE IF NOT EXISTS weekly_report_reminders (
+      id SERIAL PRIMARY KEY,
+      user_id INT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      week_start DATE NOT NULL,
+      wecom_userid VARCHAR(100),
+      status VARCHAR(30) NOT NULL,
+      detail TEXT DEFAULT '',
+      attempts INT NOT NULL DEFAULT 0,
+      created_at TIMESTAMP DEFAULT now(),
+      updated_at TIMESTAMP DEFAULT now(),
+      UNIQUE(user_id, week_start)
+    )
+  `);
+}
+
+// 本周还没提交周报的在职员工（管理员不用提交，排除；停用员工排除；已离职的胡辉排除）。
+async function listWeeklyReportReminderTargets(weekStart) {
+  const { rows } = await query(`
+    SELECT u.id, u.name, u.wecom_userid
+    FROM users u
+    WHERE u.status = 'active'
+      AND u.role <> 'admin'
+      AND u.name <> '胡辉'
+      AND COALESCE(u.login_name, '') <> '胡辉'
+      AND NOT EXISTS (
+        SELECT 1 FROM weekly_reports r WHERE r.user_id = u.id AND r.week_start = $1
+      )
+    ORDER BY u.id
+  `, [weekStart]);
+  return rows.map((row) => ({
+    user_id: row.id,
+    name: row.name,
+    wecom_userid: String(row.wecom_userid || '').trim(),
+  }));
+}
+
+async function postWeeklyReminderToWecom(webhook, target, weekStart) {
+  const weekEnd = shiftDateOnly(weekStart, 6);
+  const content = `${target.name}，本周（${weekStart} 至 ${weekEnd}）的周报还没有提交，别忘了在今天提交周报。`;
+  const response = await fetch(webhook, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      msgtype: 'text',
+      text: { content, mentioned_list: [target.wecom_userid] },
+    }),
+    signal: AbortSignal.timeout(15000),
+  });
+  const text = await response.text();
+  let data = {};
+  try { data = JSON.parse(text || '{}'); } catch (_) {}
+  if (!response.ok || Number(data.errcode || 0) !== 0) {
+    throw new Error(data.errmsg || `HTTP ${response.status}`);
+  }
+}
+
+async function saveWeeklyReminderResult(weekStart, target, status, detail) {
+  await query(`
+    INSERT INTO weekly_report_reminders (user_id, week_start, wecom_userid, status, detail, attempts, updated_at)
+    VALUES ($1, $2, $3, $4, $5, 1, now())
+    ON CONFLICT (user_id, week_start) DO UPDATE SET
+      wecom_userid = excluded.wecom_userid,
+      status = excluded.status,
+      detail = excluded.detail,
+      attempts = weekly_report_reminders.attempts + 1,
+      updated_at = now()
+  `, [target.user_id, weekStart, target.wecom_userid || null, status, detail || '']);
+}
+
+async function runWeeklyReportReminders(weekStart, { dryRun = false } = {}) {
+  const targets = await listWeeklyReportReminderTargets(weekStart);
+  const { rows: doneRows } = await query(
+    'SELECT user_id, status FROM weekly_report_reminders WHERE week_start = $1',
+    [weekStart]
+  );
+  const doneMap = new Map(doneRows.map((row) => [row.user_id, row.status]));
+  const webhook = weeklyReportWebhook();
+  const summary = { week_start: weekStart, dry_run: dryRun, webhook_configured: Boolean(webhook), targets: [] };
+
+  for (const target of targets) {
+    const previous = doneMap.get(target.user_id) || null;
+    const item = { ...target, previous_status: previous };
+    if (previous === 'sent') {
+      item.status = 'already_sent';
+    } else if (!target.wecom_userid) {
+      item.status = 'missing_wecom_userid';
+      if (!dryRun && previous !== 'missing_wecom_userid') {
+        await saveWeeklyReminderResult(weekStart, target, 'missing_wecom_userid', '员工资料里没有企微账号，未发送');
+      }
+      console.warn(`[weekly-reminder] ${target.name} 没有企微账号，未发送提醒`);
+    } else if (!webhook) {
+      item.status = 'missing_webhook';
+      if (!dryRun && previous !== 'missing_webhook') {
+        await saveWeeklyReminderResult(weekStart, target, 'missing_webhook', '未配置 QYWX_WEEKLY_REPORT_WEBHOOK，未发送');
+      }
+      console.warn(`[weekly-reminder] 未配置 QYWX_WEEKLY_REPORT_WEBHOOK，${target.name} 的提醒未发送`);
+    } else if (dryRun) {
+      item.status = 'would_send';
+    } else {
+      try {
+        await postWeeklyReminderToWecom(webhook, target, weekStart);
+        item.status = 'sent';
+        await saveWeeklyReminderResult(weekStart, target, 'sent', '');
+        console.log(`[weekly-reminder] 已提醒 ${target.name}（${weekStart}）`);
+      } catch (error) {
+        item.status = 'failed';
+        item.error = error.message;
+        await saveWeeklyReminderResult(weekStart, target, 'failed', String(error.message || '').slice(0, 500));
+        console.error(`[weekly-reminder] 提醒 ${target.name} 失败：`, error.message);
+      }
+    }
+    summary.targets.push(item);
+  }
+  return summary;
+}
+
+function startWeeklyReportReminderScheduler() {
+  if (weeklyReminderTimer) return;
+  if (String(process.env.WEEKLY_REPORT_REMINDER_ENABLED || '').toLowerCase() === 'false') {
+    console.log('[weekly-reminder] disabled by WEEKLY_REPORT_REMINDER_ENABLED=false');
+    return;
+  }
+  weeklyReminderTimer = setInterval(async () => {
+    if (weeklyReminderRunning) return;
+    const weekStart = weeklyReminderDueWeek();
+    if (!weekStart) return;
+    weeklyReminderRunning = true;
+    try {
+      await runWeeklyReportReminders(weekStart);
+    } catch (error) {
+      console.error('[weekly-reminder] check failed:', error.message);
+    } finally {
+      weeklyReminderRunning = false;
+    }
+  }, WEEKLY_REMINDER_CHECK_MS);
+}
+
 app.get('/', (req, res) => {
   res.sendFile(path.join(ROOT, 'index.html'));
 });
@@ -2155,11 +2375,13 @@ async function start() {
   await query('SELECT 1');
   await ensureSeedData();
   await ensureTeamSchema();
+  await ensureWeeklyReminderSchema();
   await videoV2.ensureVideoSchema();
   await videoV2.startLeaseReaper();
   tkApp.startShopSyncScheduler?.();
   // The root ERP process must also start the Agent's daily workflow runner.
   tkApp.startAgentScheduler?.();
+  startWeeklyReportReminderScheduler();
   app.listen(PORT, '0.0.0.0', () => {
     console.log(`濂ュ悏绫充簹 ERP running at http://0.0.0.0:${PORT}`);
     console.log(`TK 杈句汉绠＄悊绯荤粺 mounted at http://0.0.0.0:${PORT}/tk/`);
