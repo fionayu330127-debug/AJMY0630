@@ -247,6 +247,15 @@ async function runMixEngine(jobPayload, options = {}) {
     throw error;
   }
 
+  // plan_only previews succeed with results=[] and a plan_preview array (the shot plan).
+  const planOnly = Boolean(payload.plan_only || payload.planOnly);
+  if (planOnly) {
+    if (!Array.isArray(manifest.plan_preview)) {
+      throw new Error("混剪引擎没有返回镜头表。");
+    }
+    return manifest;
+  }
+
   if (!Array.isArray(manifest.results) || manifest.results.length === 0) {
     throw new Error("混剪引擎没有产出成片。");
   }
