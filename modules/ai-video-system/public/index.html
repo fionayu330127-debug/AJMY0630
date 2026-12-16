@@ -1544,7 +1544,7 @@ function stepGenerateHtml(){
       <div class="wizard-footer">
         <button class="btn btn-secondary" onclick="resetGenerate()">重新配置方案</button>
         <div class="row" style="margin:0;gap:8px;">
-          ${(w.genPhase==='samples' && remainingCopyIndices().length) ? '<button class="btn btn-primary" id="batchBtn" onclick="startGenerate('batch')">确认样片，批量剩余</button>' : ''}
+          ${(w.genPhase==='samples' && remainingCopyIndices().length) ? '<button class="btn btn-primary" id="batchBtn" onclick="startGenerate(\'batch\')">确认样片，批量剩余</button>' : ''}
           <button class="btn btn-primary" onclick="startNewMix()">${PLUS_ICON} 开始新的混剪任务</button>
         </div>
       </div>
@@ -1679,14 +1679,14 @@ function renderShotPlansHtml(videos){
   const w = state.wizard;
   ensureShotWizardState();
   if(!w.shotPlans.length){
-    return '
+    return `
 <div class="field-label">脚本与镜头表</div>
 <div class="field-hint" style="margin-bottom:10px;">先生成真实匹配结果：写明哪一句用哪条素材。名称若是下划线、内容词对不上，会标成「名称偏弱」。</div>
 <div id="genProgressWrap"></div>
 <div class="wizard-footer">
   <button class="btn btn-secondary" onclick="prevStep()">上一步</button>
   <button class="btn btn-primary" onclick="loadShotPlan()">生成镜头表</button>
-</div>';
+</div>`;
   }
   var blocks = w.shotPlans.map(function(plan){
     var idx = plan.copy_index != null ? plan.copy_index : (plan.copyIndex != null ? plan.copyIndex : 0);
@@ -1722,8 +1722,8 @@ function renderShotPlansHtml(videos){
     + '<button class="btn btn-secondary" onclick="prevStep()">上一步</button>'
     + '<div class="row" style="margin:0;gap:8px;">'
     + '<button class="btn btn-secondary" onclick="loadShotPlan()">重新匹配镜头表</button>'
-    + '<button class="btn btn-primary" id="genBtn" onclick="startGenerate('sample')">先出样片（每主题2条）</button>'
-    + '<button class="btn btn-secondary" id="genAllBtn" onclick="startGenerate('all')">直接全部生成</button>'
+    + '<button class="btn btn-primary" id="genBtn" onclick="startGenerate(\'sample\')">先出样片（每主题2条）</button>'
+    + '<button class="btn btn-secondary" id="genAllBtn" onclick="startGenerate(\'all\')">直接全部生成</button>'
     + '</div></div>';
 }
 
