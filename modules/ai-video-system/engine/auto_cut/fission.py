@@ -392,9 +392,9 @@ _ROLE_TAGS = {
 
 _DURATION_WEIGHTS = {
     1: [1.0],
-    2: [0.45, 0.55],
-    3: [0.25, 0.45, 0.30],
-    4: [0.20, 0.27, 0.33, 0.20],
+    2: [0.40, 0.60],
+    3: [0.28, 0.42, 0.30],
+    4: [0.22, 0.26, 0.32, 0.20],
 }
 
 
@@ -477,6 +477,37 @@ def copy_to_script(
         tags=[],
         segments=segments,
     )
+
+
+
+_THEME_STOP = {
+    "你", "您", "我", "的", "了", "是", "在", "和", "与", "或", "也", "就", "都", "很", "还",
+    "这", "那", "个", "吗", "吧", "啊", "呢", "把", "被", "让", "给", "对", "从", "到",
+    "です", "ます", "これ", "それ", "この", "その", "もの", "こと",
+}
+
+
+def infer_theme(text: str, requirements: str = "", fallback: str = "") -> str:
+    """Pick a short editable theme label from copy / requirements (no LLM)."""
+    req = parse_requirements(requirements or "")
+    selling = _strip_end(req.get("selling_points") or "")
+    if selling:
+        part = re.split(r"[，,、/；;]+", selling)[0].strip()
+        if part:
+            return part[:12]
+    blob = _clean(text or "")
+    if not blob:
+        return (fallback or "未命名主题")[:12]
+    m = re.search(r"[぀-ヿ㐀-鿿]{2,8}", blob)
+    if m:
+        token = m.group(0)
+        if token not in _THEME_STOP:
+            return token
+    compact = re.sub(r"[s　]+", "", blob)
+    drop = "。．！!？?，,、；;：:…·—-~～" + '"' + "'" + "「」『』（）()[]【】"
+    for ch in drop:
+        compact = compact.replace(ch, "")
+    return (compact[:8] or fallback or "未命名主题")
 
 
 def infer_mood(text: str, requirements: str = "") -> str:

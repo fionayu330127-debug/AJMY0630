@@ -101,7 +101,7 @@ function buildJobPayload(input) {
     mood: item.mood || item.tag || "",
     duration_sec: item.duration_sec || item.duration || 0,
   }));
-  return {
+  const payload = {
     copies: (input.copies || []).map((c) => String(c).trim()).filter(Boolean),
     videos,
     music,
@@ -110,12 +110,21 @@ function buildJobPayload(input) {
     subtitle_repair: String(input.subtitleRepair || input.subtitle_repair || "auto").toLowerCase() === "none" ? "none" : "auto",
     narration: normalizeNarration(input.narration, input.narrationVoice),
     requirements: input.requirements || input.copyRequirements || "",
+    themes: Array.isArray(input.themes) ? input.themes.map((t) => String(t || "")) : [],
+    shot_plans: Array.isArray(input.shotPlans || input.shot_plans)
+      ? (input.shotPlans || input.shot_plans)
+      : [],
     work_dir: input.workDir,
     output_dir: input.outputDir,
     width: 1080,
     height: 1920,
     fps: 30,
   };
+  if (input.planOnly || input.plan_only) payload.plan_only = true;
+  if (Array.isArray(input.copyIndices || input.copy_indices)) {
+    payload.copy_indices = (input.copyIndices || input.copy_indices).map((n) => Number(n)).filter((n) => Number.isFinite(n));
+  }
+  return payload;
 }
 
 function readJsonIfPresent(filePath) {

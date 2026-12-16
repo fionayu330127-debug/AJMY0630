@@ -959,6 +959,56 @@ function describeAiVideoMaterial(item) {
   };
 }
 
+app.post('/api/ai-video/mix-preview', async (req, res) => {
+  const user = await getSessionUser(req);
+  if (!user) return sendError(res, 401, '未登录');
+  const copies = Array.isArray(req.body.copies) ? req.body.copies.map((item) => String(item).trim()).filter(Boolean) : [];
+  const videoIds = Array.isArray(req.body.videoIds) ? req.body.videoIds.map(String) : [];
+  const musicMode = req.body.musicMode === 'auto' ? 'auto' : 'manual';
+  const subtitleRepair = ['auto', 'none'].includes(req.body.subtitleRepair) ? req.body.subtitleRepair : 'auto';
+  const narration = aiVideoMixEngine.normalizeNarration(req.body.narration, req.body.narrationVoice);
+  const musicIds = Array.isArray(req.body.musicIds) ? req.body.musicIds.map(String) : [];
+  const duration = Math.min(300, Math.max(3, Number(req.body.duration) || 15));
+  const themes = Array.isArray(req.body.themes) ? req.body.themes.map((item) => String(item || '')) : [];
+  const shotPlans = Array.isArray(req.body.shotPlans) ? req.body.shotPlans : (Array.isArray(req.body.shot_plans) ? req.body.shot_plans : []);
+  if (!copies.length || !videoIds.length) return sendError(res, 400, '文案和视频素材不能为空');
+  const store = await readAiVideoStore();
+  const videos = store.materials.video.filter((item) => videoIds.includes(String(item.id))).map(describeAiVideoMaterial);
+  const musics = store.materials.music.filter((item) => musicIds.includes(String(item.id))).map(describeAiVideoMaterial);
+  const allMusic = (store.materials.music || []).map(describeAiVideoMaterial).filter((item) => item.path);
+  if (!videos.length || videos.some((item) => !item.path)) return sendError(res, 400, '所选视频必须是已上传到服务器的真实文件');
+  if (musicMode !== 'auto' && (!musics.length || musics.some((item) => !item.path))) return sendError(res, 400, '所选音乐必须是已上传到服务器的真实文件');
+  if (musicMode === 'auto' && !allMusic.length) return sendError(res, 400, '音乐素材库没有可匹配的音乐');
+  const previewId = crypto.randomUUID();
+  const workDir = path.join(AI_VIDEO_DATA_DIR, 'tmp', 'preview-' + previewId);
+  const tempOutDir = path.join(workDir, 'out');
+  try {
+    await fsp.mkdir(workDir, { recursive: true });
+    await fsp.mkdir(tempOutDir, { recursive: true });
+    const payload = aiVideoMixEngine.buildJobPayload({
+      copies,
+      videos,
+      music: musicMode === 'auto' ? allMusic : musics,
+      musicMode,
+      duration,
+      subtitleRepair,
+      narration,
+      themes,
+      shotPlans,
+      planOnly: true,
+      workDir,
+      outputDir: tempOutDir,
+    });
+    const manifest = await aiVideoMixEngine.runMixEngine(payload, {});
+    const plans = manifest.plan_preview || [];
+    res.json({ ok: true, plans, plan_preview: plans });
+  } catch (error) {
+    sendError(res, 500, error.message || '镜头表生成失败');
+  } finally {
+    await fsp.rm(workDir, { recursive: true, force: true }).catch(() => {});
+  }
+});
+
 app.post('/api/ai-video/mix-jobs', async (req, res) => {
   const user = await getSessionUser(req);
   if (!user) return sendError(res, 401, '未登录');
@@ -980,9 +1030,14 @@ app.post('/api/ai-video/mix-jobs', async (req, res) => {
 
   const jobId = crypto.randomUUID();
   const selectedMusicIds = musics.map((item) => String(item.id));
+  const themes = Array.isArray(req.body.themes) ? req.body.themes.map((item) => String(item || '')) : [];
+  const shotPlans = Array.isArray(req.body.shotPlans) ? req.body.shotPlans : (Array.isArray(req.body.shot_plans) ? req.body.shot_plans : []);
+  const copyIndices = Array.isArray(req.body.copyIndices) ? req.body.copyIndices.map(Number).filter((n) => Number.isFinite(n))
+    : (Array.isArray(req.body.copy_indices) ? req.body.copy_indices.map(Number).filter((n) => Number.isFinite(n)) : null);
   const job = {
     id: jobId, status: 'queued', progress: 0, message: '任务已创建，等待开始渲染…',
     copies, videoIds, musicIds: selectedMusicIds, musicMode, subtitleRepair, narration, duration,
+    themes, shotPlans, copyIndices,
     results: [], created_at: new Date().toISOString(),
   };
   store.jobs[jobId] = job;
@@ -1020,6 +1075,9 @@ async function runMixJob(jobId, videoItems, musicItems) {
       duration: job.duration,
       subtitleRepair: job.subtitleRepair,
       narration: job.narration,
+      themes: job.themes || [],
+      shotPlans: job.shotPlans || [],
+      copyIndices: job.copyIndices,
       workDir,
       outputDir: tempOutDir,
     });

@@ -17,6 +17,7 @@ emitting a silent “narrated” file.
 from __future__ import annotations
 
 import argparse
+import re
 import json
 import os
 import sys
@@ -31,7 +32,7 @@ if str(ENGINE_DIR) not in sys.path:
 os.environ.setdefault("AUTO_CUT_ROOT", str(ENGINE_DIR))
 
 from auto_cut.config import AppConfig, load_config  # noqa: E402
-from auto_cut.fission import copy_to_script, infer_mood  # noqa: E402
+from auto_cut.fission import copy_to_script, infer_mood, infer_theme  # noqa: E402
 from auto_cut.matcher import DiversityState, plan_script  # noqa: E402
 from auto_cut.media import IMAGE_EXTS, VIDEO_EXTS, parse_filename_tags, probe_media  # noqa: E402
 from auto_cut.models import BgmTrack, MediaAsset, Product, normalize_tags  # noqa: E402
@@ -263,6 +264,43 @@ def _virtual_product(mood: str) -> Product:
     )
 
 
+
+def _sanitize_theme(theme: str) -> str:
+    raw = (theme or "").strip() or "混剪"
+    # Windows-safe filename piece; keep CJK / alnum.
+    cleaned = re.sub(r'[\/:*?"<>|]+', "_", raw)
+    cleaned = re.sub(r"\s+", "", cleaned)
+    return (cleaned[:24] or "混剪")
+
+
+def _segment_preview(plan, path_to_meta: dict[str, dict]) -> list[dict]:
+    out = []
+    t = 0.0
+    for seg in plan.segments:
+        key = str(Path(seg.asset_path).resolve())
+        meta = path_to_meta.get(key) or {}
+        out.append(
+            {
+                "role": seg.role,
+                "text": seg.text,
+                "duration_sec": seg.duration_sec,
+                "start_at": round(t, 3),
+                "videoId": str(meta.get("id") or ""),
+                "clip_name": str(meta.get("name") or Path(seg.asset_path).name),
+                "clip_tag": str(meta.get("tag") or seg.shot_type),
+                "shot_type": seg.shot_type,
+                "asset_path": seg.asset_path,
+                "start_sec": seg.start_sec,
+                "score": seg.score,
+                "keyword_score": getattr(seg, "keyword_score", 0.0),
+                "match_quality": getattr(seg, "match_quality", "type"),
+                "reason": seg.reason,
+            }
+        )
+        t += float(seg.duration_sec or 0)
+    return out
+
+
 def build_plans(
     cfg: AppConfig,
     copies: list[str],
@@ -270,6 +308,9 @@ def build_plans(
     tracks: list[BgmTrack],
     duration_sec: float,
     requirements: str = "",
+    themes: list[str] | None = None,
+    shot_plans: list | None = None,
+    copy_indices: list[int] | None = None,
 ) -> list[dict]:
     copies = [str(c).strip() for c in copies if str(c).strip()]
     if not copies:
@@ -281,24 +322,66 @@ def build_plans(
     paired = videos_from_job(video_items)
     assets = [asset for asset, _ in paired]
     path_to_meta: dict[str, dict] = {}
+    id_to_asset: dict[str, MediaAsset] = {}
     for asset, meta in paired:
         path_to_meta[str(asset.path.resolve())] = meta
+        vid = str(meta.get("id") or "").strip()
+        if vid:
+            id_to_asset[vid] = asset
 
     product = _virtual_product("energetic")
     state = DiversityState()
     plans_out: list[dict] = []
     track_name = {t.id: (t.notes or t.id) for t in tracks}
+    theme_list = list(themes or [])
+    shot_list = list(shot_plans or [])
+    # copy_indices are 0-based positions into the original copies array.
+    if copy_indices is None:
+        selected = list(range(len(copies)))
+    else:
+        selected = []
+        for raw in copy_indices:
+            try:
+                idx = int(raw)
+            except (TypeError, ValueError):
+                continue
+            if 0 <= idx < len(copies) and idx not in selected:
+                selected.append(idx)
+        if not selected:
+            raise ValidationError("样片/批量所选文案为空。")
 
-    for i, copy in enumerate(copies):
+    for out_i, i in enumerate(selected):
+        copy = copies[i]
         mood = infer_mood(copy, requirements)
         product.mood = mood
+        theme_raw = ""
+        if i < len(theme_list) and str(theme_list[i] or "").strip():
+            theme_raw = str(theme_list[i]).strip()
+        elif out_i < len(shot_list) and isinstance(shot_list[out_i], dict):
+            theme_raw = str(shot_list[out_i].get("theme") or "").strip()
+        if not theme_raw:
+            theme_raw = infer_theme(copy, requirements, fallback=f"主题{i + 1}")
+        theme = _sanitize_theme(theme_raw)
+
+        forced = None
+        # Prefer shot_plans aligned to original copy index via copyIndex, else by order.
+        for sp in shot_list:
+            if not isinstance(sp, dict):
+                continue
+            if sp.get("copyIndex") is not None and int(sp.get("copyIndex")) == i:
+                forced = sp.get("segments") or []
+                break
+        if forced is None and out_i < len(shot_list) and isinstance(shot_list[out_i], dict):
+            if shot_list[out_i].get("copyIndex") is None:
+                forced = shot_list[out_i].get("segments")
+
         script = copy_to_script(
             copy,
             script_id=f"mix-{i + 1:02d}",
             duration_sec=duration_sec,
             mood=mood,
             product_id="mix",
-            title=f"混剪文案 {i + 1}",
+            title=f"{theme} {i + 1}",
         )
         plan = plan_script(
             cfg,
@@ -308,7 +391,10 @@ def build_plans(
             tracks,
             state=state,
             variant_salt=i * 3,
+            forced_segments=forced,
+            id_to_asset=id_to_asset,
         )
+        plan.output_name = f"{theme}_{out_i + 1}.mp4"
         clip_ids: list[str] = []
         clip_tags: list[str] = []
         clip_names: list[str] = []
@@ -321,13 +407,17 @@ def build_plans(
         plans_out.append(
             {
                 "index": i + 1,
+                "copy_index": i,
                 "script_id": plan.script_id,
                 "copy": copy,
+                "theme": theme_raw,
+                "theme_safe": theme,
                 "mood": plan.mood,
                 "duration_sec": plan.total_duration_sec,
                 "clip_tags": clip_tags,
                 "clip_ids": clip_ids,
                 "clip_names": clip_names,
+                "segments": _segment_preview(plan, path_to_meta),
                 "bgm_id": plan.bgm_id,
                 "bgm_name": track_name.get(plan.bgm_id, plan.bgm_id),
                 "bgm_mood": plan.bgm_mood,
@@ -354,6 +444,7 @@ def _manifest_result(item: dict, dest: Path, narration: str) -> dict:
         "file": dest.name,
         "path": str(dest),
         "copy": item["copy"],
+        "theme": item.get("theme") or "",
         "music": item["bgm_name"],
         "narration": narration if narration != "off" else "off",
         "narration_label": VOICE_LABELS.get(narration, "不朗读") if narration != "off" else "不朗读",
@@ -362,6 +453,7 @@ def _manifest_result(item: dict, dest: Path, narration: str) -> dict:
         "clip_tags": item["clip_tags"],
         "clip_names": item["clip_names"],
         "videoIds": item["clip_ids"],
+        "segments": item.get("segments") or [],
     }
 
 
@@ -398,22 +490,48 @@ def run_job(job: dict, cfg: AppConfig | None = None) -> dict:
     requirements = str(job.get("requirements") or job.get("copyRequirements") or "")
     copies = _as_str_list(job.get("copies"))
     video_items = [v for v in _as_list(job.get("videos")) if isinstance(v, dict)]
+    themes = [str(t or "") for t in _as_list(job.get("themes"))]
+    shot_plans = [s for s in _as_list(job.get("shot_plans") or job.get("shotPlans")) if isinstance(s, dict)]
+    copy_indices_raw = job.get("copy_indices") if job.get("copy_indices") is not None else job.get("copyIndices")
+    copy_indices = None
+    if copy_indices_raw is not None:
+        copy_indices = []
+        for raw in _as_list(copy_indices_raw):
+            try:
+                copy_indices.append(int(raw))
+            except (TypeError, ValueError):
+                continue
+    plan_only = bool(job.get("plan_only") or job.get("planOnly") or job.get("preview_only"))
 
     require_ffmpeg()
-    require_font(cfg)
-    if narration != "off":
-        preflight_narration(cfg)
+    if not plan_only:
+        require_font(cfg)
+        if narration != "off":
+            preflight_narration(cfg)
 
     tracks = music_from_job(job)
-    plans = build_plans(cfg, copies, video_items, tracks, duration_sec, requirements)
+    plans = build_plans(
+        cfg,
+        copies,
+        video_items,
+        tracks,
+        duration_sec,
+        requirements,
+        themes=themes,
+        shot_plans=shot_plans,
+        copy_indices=copy_indices,
+    )
 
     preview = [
         {
             "index": item["index"],
+            "copy_index": item.get("copy_index", item["index"] - 1),
             "copy": item["copy"],
+            "theme": item.get("theme") or "",
             "clip_tags": item["clip_tags"],
             "clip_names": item["clip_names"],
             "clip_ids": item["clip_ids"],
+            "segments": item.get("segments") or [],
             "bgm_name": item["bgm_name"],
             "duration_sec": item["duration_sec"],
         }
@@ -421,8 +539,30 @@ def run_job(job: dict, cfg: AppConfig | None = None) -> dict:
     ]
     _write_json(work_dir / "plan_preview.json", {"plans": preview})
 
+    if plan_only:
+        manifest = {
+            "status": "completed",
+            "progress": 100,
+            "message": "镜头表已生成",
+            "error": "",
+            "created_at": datetime.now().isoformat(timespec="seconds"),
+            "narration": narration,
+            "subtitle_repair": "auto" if cover else "none",
+            "width": cfg.width,
+            "height": cfg.height,
+            "fps": cfg.fps,
+            "results": [],
+            "plan_preview": preview,
+            "plan_only": True,
+        }
+        _write_json(output_dir / "manifest.json", manifest)
+        _write_json(work_dir / "manifest.json", manifest)
+        _progress(work_dir, {"status": "completed", "progress": 100, "message": "镜头表已生成", "error": ""})
+        return manifest
+
     results: list[dict] = []
     total = max(len(plans), 1)
+    theme_counters: dict[str, int] = {}
     _progress(
         work_dir,
         {"status": "running", "progress": 5, "message": "正在按文案匹配镜头与背景音乐…", "error": ""},
@@ -430,7 +570,9 @@ def run_job(job: dict, cfg: AppConfig | None = None) -> dict:
 
     for i, item in enumerate(plans):
         plan = item["plan"]
-        dest = output_dir / f"AI混剪_{i + 1}.mp4"
+        theme_safe = item.get("theme_safe") or _sanitize_theme(item.get("theme") or "混剪")
+        theme_counters[theme_safe] = theme_counters.get(theme_safe, 0) + 1
+        dest = output_dir / f"{theme_safe}_{theme_counters[theme_safe]}.mp4"
         # Keep a stable work-tree name too, then copy/move to the ERP display name.
 
         def cb(pct: float, message: str, _i=i, _total=total) -> None:

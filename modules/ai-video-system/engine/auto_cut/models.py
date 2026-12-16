@@ -128,6 +128,8 @@ class SegmentMatch:
     start_sec: float = 0.0
     score: float = 0.0
     reason: str = ""
+    keyword_score: float = 0.0
+    match_quality: str = "type"  # strong | type | weak
 
 
 @dataclass

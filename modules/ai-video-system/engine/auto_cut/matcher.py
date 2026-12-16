@@ -52,6 +52,7 @@ _SHOT_LABELS = set(SHOT_TYPES) | {
     "钩子",
     "结尾",
     "产品",
+    "使用",
     "benefit",
 }
 _GENERIC_DIRS = {
@@ -131,6 +132,14 @@ def _is_valid_keyword(token: str) -> bool:
     if token in _STOPWORDS or token in _SHOT_LABELS:
         return False
     if token in _MEDIA_EXTS:
+        return False
+    # Underscore/punctuation placeholders left by old Chinese-filename mangling.
+    if re.fullmatch(r"[\W_]+", token, flags=re.UNICODE):
+        return False
+    if token.replace("_", "").replace("-", "").strip() == "":
+        return False
+    alnum = re.sub(r"[\W_]+", "", token, flags=re.UNICODE)
+    if not alnum or alnum.isdigit():
         return False
     return True
 
@@ -259,6 +268,39 @@ def keyword_match_score(asset: MediaAsset, segment_text: str) -> tuple[float, st
     return best_score, best_reason
 
 
+def match_quality_for(asset: MediaAsset, segment_text: str, kw_score: float) -> str:
+    """Classify content match strength for the shot-plan UI.
+
+    strong = name/tag keyword (or translation) hit the spoken line
+    type   = only shot-type / role preference matched
+    weak   = no content words left on the asset (e.g. underscore names)
+    """
+    tokens = asset_keyword_tokens(asset)
+    if not tokens:
+        return "weak"
+    if kw_score >= KEYWORD_BASE_SCORE:
+        return "strong"
+    # Display/file name is only placeholders -> still weak even if a type tag remains.
+    name_blob = f"{asset.name or ''} {Path(asset.path).stem}"
+    if re.fullmatch(r"[\W_\d\s]*", name_blob or "", flags=re.UNICODE):
+        return "weak"
+    return "type"
+
+
+def _opening_shot_bonus(asset: MediaAsset, role: str, segment_index: int) -> tuple[float, str]:
+    """Prefer hook / product-on-camera for the first ~3 seconds (opening segment)."""
+    if segment_index != 0 and role != "hook":
+        return 0.0, ""
+    if role != "hook" and segment_index != 0:
+        return 0.0, ""
+    # Opening segment: hook label or product showcase beats a generic lifestyle roll.
+    if asset.shot_type in ("hook", "product", "closeup"):
+        return 3.0, f"open={asset.shot_type}"
+    if asset.shot_type in ("unbox", "feature"):
+        return 1.5, f"open-alt={asset.shot_type}"
+    return 0.0, ""
+
+
 def _score_asset(
     asset: MediaAsset,
     role: str,
@@ -267,6 +309,7 @@ def _score_asset(
     cfg: AppConfig,
     state: DiversityState,
     segment_text: str = "",
+    segment_index: int = 0,
 ) -> tuple[float, str]:
     reasons: list[str] = []
     score = 0.0
@@ -327,6 +370,16 @@ def _score_asset(
         score += kw_score
         reasons.append(kw_reason)
 
+    open_bonus, open_reason = _opening_shot_bonus(asset, role, segment_index)
+    if open_bonus:
+        score += open_bonus
+        reasons.append(open_reason)
+
+    # Soft penalty when the asset has no content words left (underscore-only names).
+    if not asset_keyword_tokens(asset):
+        score -= 1.5
+        reasons.append("no-content-kw")
+
     return score, ",".join(reasons) or "fallback"
 
 
@@ -338,6 +391,7 @@ def pick_asset(
     cfg: AppConfig,
     state: DiversityState,
     segment_text: str = "",
+    segment_index: int = 0,
 ) -> tuple[MediaAsset, float, str]:
     videos = [a for a in assets if a.kind == "video"]
     images = [a for a in assets if a.kind == "image"]
@@ -350,7 +404,14 @@ def pick_asset(
     ranked = []
     for asset in pool:
         score, reason = _score_asset(
-            asset, role, visual_tags, target_dur, cfg, state, segment_text=segment_text
+            asset,
+            role,
+            visual_tags,
+            target_dur,
+            cfg,
+            state,
+            segment_text=segment_text,
+            segment_index=segment_index,
         )
         ranked.append((score, asset, reason))
     ranked.sort(key=lambda x: (-x[0], x[1].path.name))
@@ -364,16 +425,73 @@ def pick_asset(
     return asset, score, reason
 
 
-def _start_offset(asset: MediaAsset, target_dur: float, variant_salt: int) -> float:
+def _start_offset(
+    asset: MediaAsset,
+    target_dur: float,
+    variant_salt: int,
+    role: str = "",
+    segment_index: int = 0,
+) -> float:
     if asset.kind != "video":
         return 0.0
     if asset.duration_sec <= target_dur + 0.05:
         return 0.0
-    # Vary the in-point so two videos using the same long clip don't look identical
     slack = asset.duration_sec - target_dur
-    # deterministic hash-like offset
+    # Opening / hook: keep near the head of the clip (no vision labels available).
+    if segment_index == 0 or role == "hook":
+        step = slack / 5.0 if slack > 0 else 0.0
+        return round(min(max(0.0, (variant_salt % 2) * step), slack), 3)
     step = slack / 3.0 if slack > 0 else 0.0
     return round(min(max(0.0, (variant_salt % 3) * step), slack), 3)
+
+
+def _resolve_forced_asset(
+    assets: list[MediaAsset],
+    forced: dict | None,
+    path_to_asset: dict[str, MediaAsset] | None = None,
+    id_to_asset: dict[str, MediaAsset] | None = None,
+) -> MediaAsset | None:
+    if not forced or not isinstance(forced, dict):
+        return None
+    path_to_asset = path_to_asset or {}
+    id_to_asset = id_to_asset or {}
+    vid = str(forced.get("videoId") or forced.get("video_id") or forced.get("id") or "").strip()
+    if vid and vid in id_to_asset:
+        return id_to_asset[vid]
+    raw_path = str(forced.get("asset_path") or forced.get("path") or "").strip()
+    if raw_path:
+        key = str(Path(raw_path).expanduser().resolve()) if Path(raw_path).exists() else raw_path
+        if key in path_to_asset:
+            return path_to_asset[key]
+        for asset in assets:
+            if str(asset.path) == raw_path or asset.path.name == Path(raw_path).name:
+                return asset
+    return None
+
+
+def _build_segment_match(
+    seg,
+    asset: MediaAsset,
+    score: float,
+    reason: str,
+    start: float,
+) -> SegmentMatch:
+    kw_score, _kw_reason = keyword_match_score(asset, seg.text)
+    quality = match_quality_for(asset, seg.text, kw_score)
+    return SegmentMatch(
+        role=seg.role,
+        text=seg.text,
+        duration_sec=seg.duration_sec,
+        visual_tags=list(seg.visual_tags),
+        asset_path=str(asset.path),
+        asset_kind=asset.kind,
+        shot_type=asset.shot_type,
+        start_sec=start,
+        score=round(score, 3),
+        reason=reason,
+        keyword_score=round(float(kw_score or 0.0), 3),
+        match_quality=quality,
+    )
 
 
 def plan_script(
@@ -384,6 +502,8 @@ def plan_script(
     tracks: list[BgmTrack],
     state: DiversityState | None = None,
     variant_salt: int = 0,
+    forced_segments: list | None = None,
+    id_to_asset: dict[str, MediaAsset] | None = None,
 ) -> MatchPlan:
     if state is None:
         state = DiversityState()
@@ -397,43 +517,30 @@ def plan_script(
 
     width = cfg.width
     height = cfg.height
-    segs: list[SegmentMatch] = []
-    for i, seg in enumerate(script.segments):
-        asset, score, reason = pick_asset(
-            assets,
-            seg.role,
-            seg.visual_tags,
-            seg.duration_sec,
-            cfg,
-            state,
-            segment_text=seg.text,
-        )
-        start = _start_offset(asset, seg.duration_sec, variant_salt + i)
-        match = SegmentMatch(
-            role=seg.role,
-            text=seg.text,
-            duration_sec=seg.duration_sec,
-            visual_tags=list(seg.visual_tags),
-            asset_path=str(asset.path),
-            asset_kind=asset.kind,
-            shot_type=asset.shot_type,
-            start_sec=start,
-            score=round(score, 3),
-            reason=reason,
-        )
-        segs.append(match)
-        state.record_clip(str(asset.path), seg.role)
+    path_to_asset = {str(a.path.resolve()): a for a in assets}
+    id_to_asset = id_to_asset or {}
+    forced_list = list(forced_segments or [])
 
-    bgm, bgm_score, bgm_reason = pick_bgm(
-        cfg, tracks, script, product.tags, used_ids=state.bgm_uses
-    )
-    sequence = [m.asset_path for m in segs]
-    # If this exact sequence already appeared and alternatives exist, try a reshuffle
-    if tuple(sequence) in state.sequences:
-        # light retry: bump salt and rematch once
-        state.begin_video()
-        segs = []
-        for i, seg in enumerate(script.segments):
+    def match_one(i: int, seg, salt: int) -> SegmentMatch:
+        forced = forced_list[i] if i < len(forced_list) else None
+        forced_asset = _resolve_forced_asset(assets, forced, path_to_asset, id_to_asset)
+        if forced_asset is not None:
+            asset = forced_asset
+            score, reason = _score_asset(
+                asset,
+                seg.role,
+                seg.visual_tags,
+                seg.duration_sec,
+                cfg,
+                state,
+                segment_text=seg.text,
+                segment_index=i,
+            )
+            reason = (reason + ",forced") if reason else "forced"
+            start = float((forced or {}).get("start_sec") or (forced or {}).get("startSec") or 0.0)
+            if "start_sec" not in (forced or {}) and "startSec" not in (forced or {}):
+                start = _start_offset(asset, seg.duration_sec, salt, role=seg.role, segment_index=i)
+        else:
             asset, score, reason = pick_asset(
                 assets,
                 seg.role,
@@ -442,23 +549,30 @@ def plan_script(
                 cfg,
                 state,
                 segment_text=seg.text,
+                segment_index=i,
             )
-            start = _start_offset(asset, seg.duration_sec, variant_salt + i + 7)
-            segs.append(
-                SegmentMatch(
-                    role=seg.role,
-                    text=seg.text,
-                    duration_sec=seg.duration_sec,
-                    visual_tags=list(seg.visual_tags),
-                    asset_path=str(asset.path),
-                    asset_kind=asset.kind,
-                    shot_type=asset.shot_type,
-                    start_sec=start,
-                    score=round(score, 3),
-                    reason=reason + ",reshuffle",
-                )
-            )
-            state.record_clip(str(asset.path), seg.role)
+            start = _start_offset(asset, seg.duration_sec, salt, role=seg.role, segment_index=i)
+        return _build_segment_match(seg, asset, score, reason, start)
+
+    segs: list[SegmentMatch] = []
+    for i, seg in enumerate(script.segments):
+        match = match_one(i, seg, variant_salt + i)
+        segs.append(match)
+        state.record_clip(str(Path(match.asset_path)), seg.role)
+
+    bgm, bgm_score, bgm_reason = pick_bgm(
+        cfg, tracks, script, product.tags, used_ids=state.bgm_uses
+    )
+    sequence = [m.asset_path for m in segs]
+    # Reshuffle only when nothing was forced by the user.
+    if tuple(sequence) in state.sequences and not any(forced_list):
+        state.begin_video()
+        segs = []
+        for i, seg in enumerate(script.segments):
+            match = match_one(i, seg, variant_salt + i + 7)
+            match.reason = (match.reason + ",reshuffle") if match.reason else "reshuffle"
+            segs.append(match)
+            state.record_clip(str(Path(match.asset_path)), seg.role)
         sequence = [m.asset_path for m in segs]
 
     total = sum(s.duration_sec for s in segs)

@@ -298,6 +298,18 @@
   .plan-table td{padding:9px 10px;border-bottom:1px solid #f1f5f9;vertical-align:top;}
   .plan-table tr:last-child td{border-bottom:none;}
   .mini-tag{font-size:10.5px;background:#f1f5f9;color:var(--ink-600);padding:1.5px 6px;border-radius:5px;display:inline-block;margin:1px 3px 1px 0;}
+  .match-strong{background:#ecfdf5;color:#047857;}
+  .match-type{background:#fff7ed;color:#c2410c;}
+  .match-weak{background:#fef2f2;color:#b91c1c;}
+  .shot-block{border:1px solid var(--border);border-radius:10px;padding:12px;margin:10px 0;background:#f8fafc;}
+  .shot-head{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:8px;}
+  .shot-theme{width:140px;border:1px solid var(--border);border-radius:8px;padding:6px 8px;font-size:12.5px;}
+  .seg-row{display:grid;grid-template-columns:56px 1fr 200px 88px;gap:8px;align-items:start;padding:8px 0;border-top:1px solid #eef2f7;}
+  .seg-row:first-of-type{border-top:none;}
+  .seg-role{font-size:11px;font-weight:700;color:var(--teal-600);padding-top:6px;}
+  .seg-text{font-size:12.5px;line-height:1.5;color:var(--ink-900);}
+  .seg-select{width:100%;border:1px solid var(--border);border-radius:8px;padding:6px 8px;font-size:12px;background:#fff;}
+  .seg-meta{font-size:11px;color:var(--ink-400);padding-top:6px;}
 
   .progress-wrap{margin-top:18px;}
   .progress-bar-bg{height:8px;background:#eef1f5;border-radius:99px;overflow:hidden;}
@@ -637,7 +649,11 @@ let state = {
     subtitleRepair: 'auto',
     narration: 'off',
     duration: 15,
-    results: []
+    results: [],
+    themes: [],
+    shotPlans: [],
+    sampleDoneIndices: [],
+    genPhase: 'plan'
   },
   playingMusic: null,
   uploadTargetType: null,
@@ -1500,32 +1516,10 @@ function stepGenerateHtml(){
   const videos = state.materials.video.filter(v=>w.selectedVideos.some(id=>String(id)===String(v.id)));
   const musics = state.materials.music.filter(m=>w.selectedMusic.some(id=>String(id)===String(m.id)));
 
+  ensureShotWizardState();
   let plan = '';
   if(w.results.length===0){
-    plan = `
-      <div class="field-label">生成方案预览</div>
-      <table class="plan-table">
-        <tr><th style="width:32px;">#</th><th>文案</th><th style="width:230px;">匹配素材（AI 智能匹配，避免重复）</th><th style="width:90px;">背景音乐</th></tr>
-        ${w.copies.map((c,i)=>{
-          const assigned = assignVideosForIndex(i, videos, 3);
-          const music = musics[i % musics.length];
-          return `<tr>
-            <td>${i+1}</td>
-            <td>${c || '<span style="color:#cbd5e1">（空文案）</span>'}</td>
-            <td>${assigned.map(v=>`<span class="mini-tag">${v.tag}</span>`).join('')}</td>
-            <td>${music ? music.name.split(' - ')[0] : '-'}</td>
-          </tr>`;
-        }).join('')}
-      </table>
-      <div class="row" style="margin-top:16px;">
-        <span class="field-hint">时长 ${w.duration} 秒 · 共将生成 ${w.copies.length} 支视频 · ${w.narration==='off'?'不朗读':(w.narration==='male'?'朗读（男声）':'朗读（女声）')}</span>
-      </div>
-      <div id="genProgressWrap"></div>
-      <div class="wizard-footer">
-        <button class="btn btn-secondary" onclick="prevStep()">上一步</button>
-        <button class="btn btn-primary" id="genBtn" onclick="startGenerate()">${SPARK_ICON} 开始 AI 混剪</button>
-      </div>
-    `;
+    plan = renderShotPlansHtml(videos);
   } else {
     plan = `
       <div class="field-label">生成结果 <span class="field-hint">（共 ${w.results.length} 支，可预览、下载或保存到成品库）</span></div>
@@ -1549,78 +1543,202 @@ function stepGenerateHtml(){
       </div>
       <div class="wizard-footer">
         <button class="btn btn-secondary" onclick="resetGenerate()">重新配置方案</button>
-        <button class="btn btn-primary" onclick="startNewMix()">${PLUS_ICON} 开始新的混剪任务</button>
+        <div class="row" style="margin:0;gap:8px;">
+          ${(w.genPhase==='samples' && remainingCopyIndices().length) ? '<button class="btn btn-primary" id="batchBtn" onclick="startGenerate('batch')">确认样片，批量剩余</button>' : ''}
+          <button class="btn btn-primary" onclick="startNewMix()">${PLUS_ICON} 开始新的混剪任务</button>
+        </div>
       </div>
     `;
   }
 
   return `
     <div class="wizard-title">步骤四 · AI 混剪生成</div>
-    <div class="wizard-sub">AI 会依据每条文案的语义，从已选素材中智能匹配镜头，尽量让素材在各视频间不重复复用，并为每支视频呈现不同的剪辑风格与转场节奏。</div>
+    <div class="wizard-sub">先生成脚本和镜头表（可改每一句对应的素材与主题），再按主题先出 2 条样片，确认后批量。开头优先钩子/产品出镜，名称偏弱会标出来。</div>
     ${plan}
   `;
 }
 
-// deterministic-ish mock matching so results look consistent across renders
-function assignVideosForIndex(i, videos, count){
-  const out = [];
-  for(let k=0;k<count && k<videos.length;k++){
-    out.push(videos[(i*2+k) % videos.length]);
-  }
-  return out;
+function qualityLabel(q){
+  if(q==='strong') return '内容匹配';
+  if(q==='weak') return '名称偏弱';
+  return '类型匹配';
 }
-
-function startGenerate(){
-  const w = state.wizard;
-  const btn = document.getElementById('genBtn');
-  btn.disabled = true;
-  const wrap = document.getElementById('genProgressWrap');
-  wrap.innerHTML = `
-    <div class="progress-wrap">
-      <div class="progress-bar-bg"><div class="progress-bar-fg" id="progFg"></div></div>
-      <div class="progress-status" id="progStatus">正在初始化 AI 混剪任务…</div>
-    </div>
-  `;
-  const statuses = ['正在解析文案语义…','正在智能匹配素材镜头…','正在按文案生成分镜脚本…','正在合成画面与背景音乐…','正在导出视频文件…'];
-  let pct = 0;
-  const timer = setInterval(()=>{
-    pct += 100/statuses.length;
-    const idx = Math.min(statuses.length-1, Math.floor(pct/(100/statuses.length)));
-    document.getElementById('progFg').style.width = Math.min(pct,100)+'%';
-    document.getElementById('progStatus').textContent = statuses[idx];
-    if(pct>=100){
-      clearInterval(timer);
-      finishGenerate();
-    }
-  }, 550);
-
-  // ---- REAL INTEGRATION POINT ----
-  // Replace the setInterval mock above with a call to your generation API, e.g.:
-  // const job = await api.createMixJob({ copies: w.copies, videoIds: w.selectedVideos, musicIds: w.selectedMusic, duration: w.duration });
-  // then poll job status and populate w.results from the response.
+function qualityClass(q){
+  if(q==='strong') return 'match-strong';
+  if(q==='weak') return 'match-weak';
+  return 'match-type';
 }
-function finishGenerate(){
+function ensureShotWizardState(){
   const w = state.wizard;
-  const videos = state.materials.video.filter(v=>w.selectedVideos.includes(v.id));
-  const musics = state.materials.music.filter(m=>w.selectedMusic.includes(m.id));
-  w.results = w.copies.map((c,i)=>{
-    const assigned = assignVideosForIndex(i, videos, 3);
-    const music = musics[i % musics.length];
-    return {
-      copy: c,
-      videoIds: assigned.map(v=>v.id),
-      music: music ? music.name.split(' - ')[0] : '-',
-      duration: w.duration
-    };
+  if(!Array.isArray(w.themes)) w.themes = w.copies.map(()=> '');
+  while(w.themes.length < w.copies.length) w.themes.push('');
+  w.themes = w.themes.slice(0, w.copies.length);
+  if(!Array.isArray(w.shotPlans)) w.shotPlans = [];
+  if(!Array.isArray(w.sampleDoneIndices)) w.sampleDoneIndices = [];
+  if(!w.genPhase) w.genPhase = 'plan';
+}
+function buildMixRequestBody(extra){
+  const w = state.wizard;
+  ensureShotWizardState();
+  extra = extra || {};
+  return Object.assign({
+    copies: w.copies,
+    videoIds: w.selectedVideos,
+    musicIds: w.selectedMusic,
+    musicMode: w.musicMode,
+    subtitleRepair: w.subtitleRepair,
+    narration: w.narration || 'off',
+    duration: w.duration,
+    themes: w.themes,
+    shotPlans: (w.shotPlans || []).map(function(p){
+      var copyIndex = (p.copy_index != null ? p.copy_index : p.copyIndex);
+      return {
+        copyIndex: copyIndex,
+        theme: p.theme || w.themes[copyIndex] || '',
+        segments: (p.segments || []).map(function(s){
+          return { videoId: s.videoId, start_sec: s.start_sec, role: s.role, text: s.text, duration_sec: s.duration_sec };
+        })
+      };
+    })
+  }, extra);
+}
+function sampleCopyIndices(){
+  const w = state.wizard;
+  ensureShotWizardState();
+  const byTheme = {};
+  w.copies.forEach(function(_, i){
+    var theme = (w.themes[i] || '').trim() || '未命名主题';
+    (byTheme[theme] = byTheme[theme] || []).push(i);
   });
-  renderWizard();
-  toast('AI 混剪已完成，共生成 '+w.results.length+' 支视频');
+  const picked = [];
+  Object.keys(byTheme).forEach(function(theme){
+    byTheme[theme].slice(0,2).forEach(function(i){ if(picked.indexOf(i)<0) picked.push(i); });
+  });
+  return picked.sort(function(a,b){ return a-b; });
 }
-function resetGenerate(){ state.wizard.results = []; renderWizard(); }
+function remainingCopyIndices(){
+  const w = state.wizard;
+  ensureShotWizardState();
+  const done = {};
+  (w.sampleDoneIndices || []).forEach(function(i){ done[Number(i)] = true; });
+  return w.copies.map(function(_,i){ return i; }).filter(function(i){ return !done[i]; });
+}
+async function loadShotPlan(){
+  const w = state.wizard;
+  ensureShotWizardState();
+  const wrap = document.getElementById('genProgressWrap');
+  if(wrap) wrap.innerHTML = '<div class="progress-wrap"><div class="progress-bar-bg"><div class="progress-bar-fg" id="progFg" style="width:30%"></div></div><div class="progress-status" id="progStatus">正在按文案生成脚本和镜头表…</div></div>';
+  try {
+    const preview = await aiVideoApi('/api/ai-video/mix-preview', {
+      method:'POST', headers:{'Content-Type':'application/json'},
+      body: JSON.stringify(buildMixRequestBody({ planOnly:true }))
+    });
+    const plans = preview.plans || preview.plan_preview || [];
+    w.shotPlans = plans.map(function(p){
+      var copyIndex = (p.copy_index != null ? p.copy_index : (p.copyIndex != null ? p.copyIndex : ((p.index||1)-1)));
+      return Object.assign({}, p, {
+        copy_index: copyIndex,
+        theme: p.theme || w.themes[copyIndex] || '',
+        segments: p.segments || []
+      });
+    });
+    w.themes = w.copies.map(function(_,i){
+      if(w.themes[i] && String(w.themes[i]).trim()) return w.themes[i];
+      var hit = w.shotPlans.find(function(p){ return (p.copy_index!=null?p.copy_index:p.copyIndex)===i; });
+      return (hit && hit.theme) || '';
+    });
+    w.genPhase = 'plan';
+    renderWizard();
+    toast('镜头表已生成，可先改主题和每句素材，再出样片');
+  } catch(error){
+    if(wrap) wrap.innerHTML = '';
+    toast('镜头表生成失败：'+error.message);
+  }
+}
+function setShotTheme(copyIndex, value){
+  ensureShotWizardState();
+  state.wizard.themes[copyIndex] = value;
+  var plan = state.wizard.shotPlans.find(function(p){ return (p.copy_index!=null?p.copy_index:p.copyIndex)===copyIndex; });
+  if(plan) plan.theme = value;
+}
+function setShotSegmentVideo(copyIndex, segIndex, videoId){
+  ensureShotWizardState();
+  var plan = state.wizard.shotPlans.find(function(p){ return (p.copy_index!=null?p.copy_index:p.copyIndex)===copyIndex; });
+  if(!plan || !plan.segments || !plan.segments[segIndex]) return;
+  var video = state.materials.video.find(function(v){ return String(v.id)===String(videoId); });
+  plan.segments[segIndex].videoId = String(videoId);
+  if(video){
+    plan.segments[segIndex].clip_name = video.name;
+    plan.segments[segIndex].clip_tag = video.tag || plan.segments[segIndex].clip_tag;
+    plan.segments[segIndex].match_quality = 'type';
+    plan.segments[segIndex].reason = 'user-override';
+  }
+}
+
+function renderShotPlansHtml(videos){
+  const w = state.wizard;
+  ensureShotWizardState();
+  if(!w.shotPlans.length){
+    return '
+<div class="field-label">脚本与镜头表</div>
+<div class="field-hint" style="margin-bottom:10px;">先生成真实匹配结果：写明哪一句用哪条素材。名称若是下划线、内容词对不上，会标成「名称偏弱」。</div>
+<div id="genProgressWrap"></div>
+<div class="wizard-footer">
+  <button class="btn btn-secondary" onclick="prevStep()">上一步</button>
+  <button class="btn btn-primary" onclick="loadShotPlan()">生成镜头表</button>
+</div>';
+  }
+  var blocks = w.shotPlans.map(function(plan){
+    var idx = plan.copy_index != null ? plan.copy_index : (plan.copyIndex != null ? plan.copyIndex : 0);
+    var theme = w.themes[idx] || plan.theme || '';
+    var segs = (plan.segments || []).map(function(seg, si){
+      var q = seg.match_quality || 'type';
+      var opts = videos.map(function(v){
+        return '<option value="'+v.id+'" '+(String(v.id)===String(seg.videoId)?'selected':'')+'>'+String(v.name||('素材'+v.id)).replace(/</g,'&lt;')+'</option>';
+      }).join('');
+      return '<div class="seg-row">'
+        + '<div class="seg-role">'+String(seg.role||('镜'+(si+1)))+'</div>'
+        + '<div><div class="seg-text">'+String(seg.text||'')+'</div>'
+        + '<div class="seg-meta">'+Number(seg.duration_sec||0).toFixed(1)+'s · 片内起点 '+Number(seg.start_sec||0).toFixed(1)+'s</div></div>'
+        + '<div><select class="seg-select" onchange="setShotSegmentVideo('+idx+','+si+',this.value)">'+opts+'</select></div>'
+        + '<div><span class="mini-tag '+qualityClass(q)+'">'+qualityLabel(q)+'</span></div>'
+        + '</div>';
+    }).join('');
+    return '<div class="shot-block">'
+      + '<div class="shot-head"><span class="copy-idx">'+(idx+1)+'</span>'
+      + '<label style="font-size:12px;color:var(--ink-400)">主题</label>'
+      + '<input class="shot-theme" value="'+String(theme).replace(/"/g,'&quot;')+'" oninput="setShotTheme('+idx+', this.value)" placeholder="例如：腰酸舒缓">'
+      + '<span class="field-hint">BGM：'+(plan.bgm_name||'-')+'</span></div>'
+      + '<div class="seg-text" style="margin-bottom:6px;color:var(--ink-600)">'+(plan.copy || w.copies[idx] || '')+'</div>'
+      + segs + '</div>';
+  }).join('');
+  var sampleCount = sampleCopyIndices().length;
+  return '<div class="field-label">脚本与镜头表（可改）</div>'
+    + '<div class="field-hint" style="margin-bottom:8px;">同一主题先出 2 条样片确认，再批量剩余。成品按「主题＋序号」命名。</div>'
+    + blocks
+    + '<div class="row" style="margin-top:12px;"><span class="field-hint">时长 '+w.duration+' 秒 · 文案 '+w.copies.length+' 条 · 样片将出 '+sampleCount+' 条 · '
+    + (w.narration==='off'?'不朗读':(w.narration==='male'?'朗读（男声）':'朗读（女声）'))
+    + '</span></div><div id="genProgressWrap"></div><div class="wizard-footer">'
+    + '<button class="btn btn-secondary" onclick="prevStep()">上一步</button>'
+    + '<div class="row" style="margin:0;gap:8px;">'
+    + '<button class="btn btn-secondary" onclick="loadShotPlan()">重新匹配镜头表</button>'
+    + '<button class="btn btn-primary" id="genBtn" onclick="startGenerate('sample')">先出样片（每主题2条）</button>'
+    + '<button class="btn btn-secondary" id="genAllBtn" onclick="startGenerate('all')">直接全部生成</button>'
+    + '</div></div>';
+}
+
+function resetGenerate(){
+  state.wizard.results = [];
+  state.wizard.shotPlans = [];
+  state.wizard.sampleDoneIndices = [];
+  state.wizard.genPhase = 'plan';
+  renderWizard();
+}
 function startNewMix(){
-  state.wizard = {step:1, sourceCopy:'', copyRequirements:'', copies:[], selectedVideos:[], selectedMusic:[], musicMode:'manual', subtitleRepair:'auto', narration:'off', duration:15, results:[]};
+  state.wizard = {step:1, sourceCopy:'', copyRequirements:'', copies:[], selectedVideos:[], selectedMusic:[], musicMode:'manual', subtitleRepair:'auto', narration:'off', duration:15, results:[], themes:[], shotPlans:[], sampleDoneIndices:[], genPhase:'plan'};
   renderWizard();
 }
+
 
 function nextStep(){ state.wizard.step = Math.min(4, state.wizard.step+1); renderWizard(); }
 function prevStep(){ state.wizard.step = Math.max(1, state.wizard.step-1); renderWizard(); }
@@ -1672,38 +1790,83 @@ async function runFission(){
   } catch(error) { toast('文案生成失败：'+error.message); }
 }
 
-async function startGenerate(){
+async function startGenerate(mode){
   const w = state.wizard;
+  ensureShotWizardState();
+  if(!w.shotPlans.length){
+    toast('请先生成镜头表');
+    return;
+  }
   const wrap = document.getElementById('genProgressWrap');
   const btn = document.getElementById('genBtn');
-  btn.disabled = true;
-  wrap.innerHTML = '<div class="progress-wrap"><div class="progress-bar-bg"><div class="progress-bar-fg" id="progFg"></div></div><div class="progress-status" id="progStatus">正在创建混剪任务…</div></div>';
+  const allBtn = document.getElementById('genAllBtn');
+  if(btn) btn.disabled = true;
+  if(allBtn) allBtn.disabled = true;
+  if(wrap) wrap.innerHTML = '<div class="progress-wrap"><div class="progress-bar-bg"><div class="progress-bar-fg" id="progFg"></div></div><div class="progress-status" id="progStatus">正在创建混剪任务…</div></div>';
+  let copyIndices = null;
+  let phaseNote = '全部';
+  if(mode === 'sample'){
+    copyIndices = sampleCopyIndices();
+    phaseNote = '样片';
+  } else if(mode === 'batch'){
+    copyIndices = remainingCopyIndices();
+    phaseNote = '批量剩余';
+  } else {
+    copyIndices = w.copies.map((_,i)=>i);
+  }
+  if(!copyIndices.length){
+    toast('没有需要生成的文案');
+    if(btn) btn.disabled = false;
+    if(allBtn) allBtn.disabled = false;
+    return;
+  }
   try {
+    const body = buildMixRequestBody({ copyIndices });
     const created = await aiVideoApi('/api/ai-video/mix-jobs', {
       method:'POST', headers:{'Content-Type':'application/json'},
-      body:JSON.stringify({copies:w.copies, videoIds:w.selectedVideos, musicIds:w.selectedMusic, musicMode:w.musicMode, subtitleRepair:w.subtitleRepair, narration:w.narration||'off', duration:w.duration})
+      body:JSON.stringify(body)
     });
     const poll = async()=>{
       const job = await aiVideoApi('/api/ai-video/mix-jobs/'+encodeURIComponent(created.jobId));
       const fg = document.getElementById('progFg');
       const status = document.getElementById('progStatus');
-      if(fg) fg.style.width = `${job.progress || 0}%`;
-      if(status) status.textContent = job.status==='completed' ? '视频已生成' : (job.status==='failed' ? (job.error || '混剪失败') : (job.message || '正在按文案匹配镜头并混剪…'));
+      if(fg) fg.style.width = (job.progress || 0) + '%';
+      if(status) status.textContent = job.status==='completed' ? (phaseNote + '已生成') : (job.status==='failed' ? (job.error || '混剪失败') : (job.message || '正在按镜头表混剪…'));
       if(job.status==='completed'){
-        w.results = job.results || [];
-        renderWizard();
-        toast('AI 混剪已完成，共生成 '+w.results.length+' 支视频');
+        const fresh = job.results || [];
+        if(mode === 'sample'){
+          w.sampleDoneIndices = Array.from(new Set([].concat(w.sampleDoneIndices||[], copyIndices)));
+          w.results = fresh;
+          w.genPhase = 'samples';
+          renderWizard();
+          toast('样片已完成 '+fresh.length+' 支。确认没问题后可继续批量剩余');
+        } else if(mode === 'batch'){
+          w.results = [].concat(w.results||[], fresh);
+          w.sampleDoneIndices = w.copies.map((_,i)=>i);
+          w.genPhase = 'done';
+          renderWizard();
+          toast('批量已完成，本批共 '+w.results.length+' 支视频');
+        } else {
+          w.results = fresh;
+          w.sampleDoneIndices = w.copies.map((_,i)=>i);
+          w.genPhase = 'done';
+          renderWizard();
+          toast('AI 混剪已完成，共生成 '+w.results.length+' 支视频');
+        }
       } else if(job.status==='failed') {
-        btn.disabled = false;
+        if(btn) btn.disabled = false;
+        if(allBtn) allBtn.disabled = false;
         toast('混剪失败：'+job.error);
       } else setTimeout(()=>poll().catch(error=>toast('任务查询失败：'+error.message)), 1000);
     };
     await poll();
   } catch(error) {
-    btn.disabled = false;
+    if(btn) btn.disabled = false;
+    if(allBtn) allBtn.disabled = false;
     toast('混剪任务创建失败：'+error.message);
   }
 }
+
 
 async function confirmSaveResult(){
   const folderSelect = document.getElementById('saveFolderSelect');
