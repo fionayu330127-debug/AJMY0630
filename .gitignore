@@ -26,3 +26,6 @@ modules/tk-trend-system/browser-extension.pem
 modules/tk-trend-system/browser-extension.crx
 modules/tk-trend-system/browser-extension.rar
 .release-revision
+modules/logistics-progress/data/
+modules/logistics-progress/outputs/
+config/logistics-group-webhook

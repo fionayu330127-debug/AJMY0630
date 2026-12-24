@@ -1,0 +1,261 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>物流提交记录和明细</title>
+<style>
+  :root { --ink:#1f2933; --muted:#667085; --line:#e4e7ec; --head:#f3f7f6; --green:#0a7c66; --bg:#f4f6f8; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: "Microsoft YaHei", sans-serif; color: var(--ink); background: var(--bg); }
+  .wrap { padding: 18px 20px 32px; }
+  .top { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; margin-bottom: 14px; }
+  h2 { margin: 0; font-size: 22px; }
+  .tag { display: inline-block; background: #e8f5f1; color: var(--green); padding: 2px 10px; border-radius: 999px; font-size: 12px; }
+  a { color: var(--green); }
+  .card { background: #fff; border: 1px solid var(--line); border-radius: 12px; padding: 16px 16px 8px; margin-bottom: 16px; }
+  .card h3 { margin: 0 0 10px; font-size: 16px; }
+  .hint { color: var(--muted); font-size: 13px; margin: 0 0 10px; }
+  .table-wrap { overflow: auto; border: 1px solid var(--line); border-radius: 8px; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; }
+  th, td { border-bottom: 1px solid var(--line); padding: 8px 10px; text-align: left; vertical-align: top; }
+  th { background: var(--head); position: sticky; top: 0; z-index: 1; white-space: nowrap; font-weight: 600; }
+  tr:last-child td { border-bottom: 0; }
+  tbody tr:hover td { background: #f8fbfa; }
+  .nowrap { white-space: nowrap; }
+  .content { white-space: pre-wrap; line-height: 1.55; min-width: 280px; }
+  .codes { line-height: 1.7; white-space: nowrap; }
+  .pill { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 12px; line-height: 1.5; white-space: nowrap; }
+  .pill.ok { background: #e8f5f1; color: #0a7c66; }
+  .pill.warn { background: #fff4e5; color: #a65d00; }
+  .pill.err { background: #fdecec; color: #b42318; }
+  .pill.mute { background: #f2f4f7; color: #475467; }
+  .filters { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-bottom: 10px; }
+  select, input[type=search] { font: inherit; padding: 6px 8px; border: 1px solid #d0d5dd; border-radius: 8px; background: #fff; }
+  input[type=search] { width: 320px; max-width: 100%; }
+  .details-wrap { max-height: 560px; }
+  .err { color: #b42318; }
+  .count { color: var(--muted); font-size: 13px; font-weight: 400; }
+
+  .metrics { display: grid; grid-template-columns: repeat(4, 1fr); border: 1px solid var(--line); border-radius: 10px; margin-bottom: 12px; overflow: hidden; }
+  .metrics div { padding: 12px 16px; border-right: 1px solid var(--line); }
+  .metrics div:last-child { border-right: 0; }
+  .metrics p { margin: 0; color: var(--muted); font-size: 13px; }
+  .metrics strong { font-size: 26px; margin-right: 6px; }
+  .metrics span { color: var(--muted); font-size: 13px; }
+  .split { display: grid; grid-template-columns: minmax(240px, 28%) minmax(0, 1fr); gap: 12px; margin-bottom: 8px; }
+  .ship-list { border: 1px solid var(--line); border-radius: 8px; overflow: auto; max-height: 520px; }
+  .ship { display: block; width: 100%; text-align: left; background: #fff; border: 0; border-bottom: 1px solid var(--line); border-radius: 0; color: inherit; padding: 10px 12px; cursor: pointer; font: inherit; }
+  .ship:last-child { border-bottom: 0; }
+  .ship.selected { background: #e8f5f1; box-shadow: inset 4px 0 var(--green); }
+  .ship b { font-family: Consolas, monospace; font-size: 14px; }
+  .ship small { float: right; color: var(--muted); }
+  .ship p { margin: 3px 0 0; color: #475467; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .ship-detail { border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+  .ship-detail .inside { padding: 12px 14px 8px; }
+  .ship-detail h4 { margin: 0 0 6px; font-family: Consolas, monospace; font-size: 18px; }
+  .progress { margin: 0 0 8px; font-size: 15px; }
+  .meta { color: var(--muted); font-size: 12px; margin: 6px 0 0; }
+  .hist { margin: 8px 0 0; padding: 0; list-style: none; color: #475467; font-size: 12px; }
+  .hist li { padding: 2px 0; }
+  @media (max-width: 900px) { .metrics, .split { grid-template-columns: 1fr; } }
+  button.linkish { background: none; border: 0; color: var(--green); cursor: pointer; font: inherit; padding: 0; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="top">
+    <h2>物流提交记录</h2>
+    <span class="tag">对外查看</span>
+    <a href="/logistics-fill/">返回填报</a>
+  </div>
+  <div id="msg">加载中…</div>
+  <div id="body"></div>
+</div>
+<script>
+
+function num(v){ const n = Number(String(v ?? '').replace(/,/g,'')); return Number.isFinite(n) ? n : 0; }
+function fmt(n){ return Number(n).toLocaleString('zh-CN'); }
+function latestByCode(details, subs){
+  const subById = {};
+  for (const s of subs) subById[s.id] = s;
+  const latestId = {};
+  for (const row of details) {
+    const code = row['物流单号'];
+    if (!code) continue;
+    if (latestId[code] == null || row.submission_id > latestId[code]) latestId[code] = row.submission_id;
+  }
+  const groups = {};
+  const history = {};
+  for (const row of details) {
+    const code = row['物流单号'];
+    if (!code) continue;
+    if (!history[code]) history[code] = {};
+    if (!history[code][row.submission_id]) {
+      const sub = subById[row.submission_id] || {};
+      history[code][row.submission_id] = { id: row.submission_id, at: sub.created_at || '', who: String(sub.submitter || '').replace(/^外部：/, ''), status: row['群内物流进展'] || '' };
+    }
+    if (row.submission_id !== latestId[code]) continue;
+    if (!groups[code]) {
+      const sub = subById[row.submission_id] || {};
+      groups[code] = { code, status: row['群内物流进展'] || '', result: row['领星查询结果'] || '', submission_id: row.submission_id, at: sub.created_at || '', who: String(sub.submitter || '').replace(/^外部：/, ''), channel: sub.channel || row.channel, items: [] };
+    }
+    groups[code].items.push(row);
+  }
+  return Object.values(groups).sort((a,b)=>a.code.localeCompare(b.code)).map(g => {
+    g.history = Object.values(history[g.code] || {}).sort((a,b)=>b.id-a.id);
+    g.qty = g.items.reduce((n,r)=>n+num(r['系统备货数量']), 0);
+    g.pending = !g.items.length || g.items.some(r => r['领星查询结果'] && r['领星查询结果'] !== '已匹配');
+    return g;
+  });
+}
+function latestSection(groups){
+  const rows = groups.reduce((n,g)=>n+g.items.length, 0);
+  const qty = groups.reduce((n,g)=>n+g.qty, 0);
+  const pending = groups.filter(g=>g.pending).length;
+  let h = '<section class="card"><h3>最新物流进展 <span class="count">每个物流单号只显示最近一次提交的进展</span></h3>';
+  h += '<div class="metrics">'
+    + '<div><p>物流单号</p><strong>' + groups.length + '</strong><span>票</span></div>'
+    + '<div><p>商品明细</p><strong>' + rows + '</strong><span>行</span></div>'
+    + '<div><p>系统备货数量</p><strong>' + fmt(qty) + '</strong><span>件</span></div>'
+    + '<div><p>待核对</p><strong>' + pending + '</strong><span>票</span></div>'
+    + '</div>';
+  h += '<div class="filters"><input id="latestSearch" type="search" placeholder="搜索单号、进展、商品、SKU 或仓库"></div>';
+  h += '<div class="split"><div class="ship-list" id="shipList"></div><div class="ship-detail" id="shipDetail"></div></div></section>';
+  return h;
+}
+
+function esc(s){return String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));}
+function codesOf(raw){
+  if (!raw) return [];
+  try { const v = JSON.parse(raw); if (Array.isArray(v)) return v; } catch (e) {}
+  return String(raw).split(/[、,\s]+/).filter(Boolean);
+}
+function statusPill(status){
+  const s = String(status || '');
+  let cls = 'mute';
+  if (s.includes('失败') || s.includes('未识别')) cls = 'err';
+  else if (s.includes('已自动发送')) cls = 'ok';
+  else if (s.includes('已生成')) cls = 'warn';
+  return '<span class="pill ' + cls + '">' + esc(s) + '</span>';
+}
+function sourcePill(label){
+  return '<span class="pill mute">' + esc(label) + '</span>';
+}
+function submitterName(s){
+  return String(s || '').replace(/^外部：/, '');
+}
+
+(async () => {
+  const r = await fetch('/logistics-fill/api/submissions', { credentials: 'same-origin' });
+  const msg = document.getElementById('msg');
+  const body = document.getElementById('body');
+  if (!r.ok) { msg.innerHTML = '<p class="err">查看密码未通过或已过期，请<a href="/logistics-fill/records">重新输入查看密码</a>。</p>'; return; }
+  const data = await r.json();
+  msg.textContent = '';
+  const label = data.channel_label || {};
+  const subs = data.submissions || [];
+  const details = data.details || [];
+  const sends = data.would_send || [];
+
+  const latest = latestByCode(details, subs);
+  let h = latestSection(latest);
+  h += '<section class="card"><h3>提交记录 <span class="count">共 ' + subs.length + ' 条</span></h3>';
+  h += '<div class="table-wrap"><table><thead><tr><th>#</th><th>时间</th><th>来源</th><th>提交人</th><th>内容</th><th>单号</th><th>耗时</th><th>状态</th><th>Excel</th></tr></thead><tbody>';
+  for (const s of subs) {
+    const codes = codesOf(s.codes);
+    const codeHtml = codes.length ? codes.map(c => '<div>' + esc(c) + '</div>').join('') : '<span class="count">—</span>';
+    const link = s.excel_path ? '<a href="/logistics-fill/api/file/' + s.id + '">下载</a>' : '—';
+    const secs = (s.lookup_seconds === null || s.lookup_seconds === undefined || s.lookup_seconds === '') ? '—' : esc(s.lookup_seconds) + ' 秒';
+    h += '<tr>'
+      + '<td class="nowrap">' + s.id + '</td>'
+      + '<td class="nowrap">' + esc(s.created_at) + '</td>'
+      + '<td class="nowrap">' + sourcePill(label[s.channel] || s.channel) + '</td>'
+      + '<td class="nowrap">' + esc(submitterName(s.submitter)) + '</td>'
+      + '<td class="content">' + esc(s.raw_text || '（空）') + '</td>'
+      + '<td class="codes">' + codeHtml + '</td>'
+      + '<td class="nowrap">' + secs + '</td>'
+      + '<td>' + statusPill(s.status) + '</td>'
+      + '<td class="nowrap">' + link + '</td>'
+      + '</tr>';
+  }
+  h += '</tbody></table></div></section>';
+
+  const ids = [...new Set(details.map(d => d.submission_id))].sort((a,b)=>b-a);
+  h += '<section class="card"><h3>商品明细 <span class="count" id="detailCount"></span></h3>';
+  h += '<p class="hint">按提交编号查看这一次查出的商品。默认显示最新一次。</p>';
+  h += '<div class="filters"><label>提交编号 <select id="detailFilter"><option value="all">全部</option>';
+  for (const id of ids) h += '<option value="' + id + '">#' + id + '</option>';
+  h += '</select></label><label>搜索 <input id="detailSearch" type="search" placeholder="物流单号、商品名称或 SKU"></label></div>';
+  h += '<div class="table-wrap details-wrap"><table><thead><tr><th>提交#</th><th>来源</th>';
+  for (const c of data.columns || []) h += '<th>' + esc(c) + '</th>';
+  h += '</tr></thead><tbody id="detailBody"></tbody></table></div></section>';
+
+  h += '<section class="card"><h3>发到物流群的内容 <span class="count">提交后自动发送</span></h3>';
+  h += '<div class="table-wrap"><table><thead><tr><th>提交#</th><th>时间</th><th>发送结果</th><th>文字</th><th>文件</th><th>已发送</th></tr></thead><tbody>';
+  for (const s of sends) {
+    const base = (s.file_path || '').split(/[/\\]/).pop();
+    h += '<tr><td class="nowrap">' + s.submission_id + '</td><td class="nowrap">' + esc(s.at) + '</td><td>' + esc(s.target) + '</td><td class="content">' + esc(s.text_note) + '</td><td>' + esc(base) + '</td><td class="nowrap">' + (s.sent ? '<span class="pill ok">是</span>' : '<span class="pill mute">否</span>') + '</td></tr>';
+  }
+  h += '</tbody></table></div></section>';
+  body.innerHTML = h;
+
+
+  const shipList = document.getElementById('shipList');
+  const shipDetail = document.getElementById('shipDetail');
+  const latestSearch = document.getElementById('latestSearch');
+  let selectedCode = latest[0] && latest[0].code;
+  function drawLatest(){
+    const q = (latestSearch.value || '').trim().toLowerCase();
+    const filtered = latest.filter(g => [g.code, g.status, g.who, ...g.items.flatMap(r => [r['商品名称'], r['SKU'], r['收货仓库']])].some(v => String(v ?? '').toLowerCase().includes(q)));
+    if (!filtered.some(g => g.code === selectedCode)) selectedCode = filtered[0] && filtered[0].code;
+    shipList.innerHTML = filtered.map(g => '<button type="button" class="ship' + (g.code === selectedCode ? ' selected' : '') + '" data-code="' + esc(g.code) + '"><b>' + esc(g.code) + '</b><small>' + fmt(g.qty) + ' 件</small><p>' + esc(g.status || '（无进展）') + '</p></button>').join('') || '<p class="hint" style="padding:12px">没有符合的单号</p>';
+    const g = filtered.find(x => x.code === selectedCode);
+    if (!g) { shipDetail.innerHTML = '<p class="hint" style="padding:16px">请换一个搜索词。</p>'; return; }
+    let dh = '<div class="inside"><h4>' + esc(g.code) + '</h4><p class="progress">' + esc(g.status || '（无进展）') + '</p>';
+    dh += '<span class="pill ' + (g.pending ? 'warn' : 'ok') + '">' + esc(g.result || '未核对') + '</span> ';
+    dh += '<span class="pill mute">' + g.items.length + ' 行商品</span> <span class="pill mute">' + fmt(g.qty) + ' 件</span>';
+    dh += '<p class="meta">最近提交 #' + g.submission_id + '　' + esc(g.at) + (g.who ? '　提交人 ' + esc(g.who) : '') + '</p>';
+    if (g.history.length > 1) {
+      dh += '<ul class="hist">' + g.history.map(x => '<li>#' + x.id + '　' + esc(x.at) + '　' + esc(x.status) + (x.who ? '　' + esc(x.who) : '') + '</li>').join('') + '</ul>';
+    }
+    dh += '</div><div class="table-wrap" style="border:0;border-top:1px solid var(--line);border-radius:0;max-height:420px"><table><thead><tr><th>商品名称</th><th>SKU</th><th>系统备货数量</th><th>收货仓库</th><th>领星查询结果</th></tr></thead><tbody>';
+    for (const row of g.items) {
+      dh += '<tr><td>' + esc(row['商品名称']) + '</td><td class="nowrap">' + esc(row['SKU']) + '</td><td class="nowrap">' + esc(row['系统备货数量']) + '</td><td>' + esc(row['收货仓库']) + '</td><td class="nowrap">' + esc(row['领星查询结果']) + '</td></tr>';
+    }
+    dh += '</tbody></table></div>';
+    shipDetail.innerHTML = dh;
+  }
+  shipList.onclick = (e) => { const b = e.target.closest('button[data-code]'); if (!b) return; selectedCode = b.dataset.code; drawLatest(); };
+  latestSearch.oninput = drawLatest;
+  drawLatest();
+
+  const cols = data.columns || [];
+  const filter = document.getElementById('detailFilter');
+  const search = document.getElementById('detailSearch');
+  if (ids.length) filter.value = String(ids[0]);
+  function renderDetails(){
+    const want = filter.value;
+    const q = search.value.trim().toLowerCase();
+    const rows = details.filter(row => {
+      if (want !== 'all' && String(row.submission_id) !== want) return false;
+      if (!q) return true;
+      return [row.submission_id, row['物流单号'], row['商品名称'], row['SKU'], row['群内物流进展']].some(v => String(v ?? '').toLowerCase().includes(q));
+    });
+    document.getElementById('detailCount').textContent = '显示 ' + rows.length + ' 行';
+    let dh = '';
+    for (const row of rows) {
+      dh += '<tr><td class="nowrap">' + row.submission_id + '</td><td class="nowrap">' + esc(label[row.channel] || row.channel) + '</td>';
+      for (const c of cols) dh += '<td>' + esc(row[c]) + '</td>';
+      dh += '</tr>';
+    }
+    if (!rows.length) dh = '<tr><td colspan="' + (cols.length + 2) + '">没有符合的明细</td></tr>';
+    document.getElementById('detailBody').innerHTML = dh;
+  }
+  filter.onchange = renderDetails;
+  search.oninput = renderDetails;
+  renderDetails();
+})();
+</script>
+</body>
+</html>
