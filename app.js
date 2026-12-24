@@ -107,7 +107,7 @@ const navGroups = [
       { id: 'inventory', label: '库存货件' },
     ],
   },
-  { id: 'logistics-center', title: '物流中心', icon: '流', items: [{ id: 'logistics', label: '物流中心' }] },
+  { id: 'logistics-center', title: '物流中心', icon: '流', items: [{ id: 'logistics', label: '物流进展填报' }, { id: 'logistics-records', label: '物流提交记录' }] },
   { id: 'purchase-center', title: '采购中心', icon: '采', items: [{ id: 'purchase', label: '采购中心' }] },
   { id: 'finance-center', title: '财务中心', icon: '财', items: [{ id: 'finance', label: '财务中心' }] },
   { id: 'team-center', title: '团队管理', icon: '人', items: [{ id: 'team', label: '团队管理' }, { id: 'weekly-report', label: '周报提交' }] },
@@ -532,6 +532,41 @@ function modulePanel(active) {
     `;
   }
 
+  if (active.id === 'logistics') {
+    return `
+      <section class="panel work-panel">
+        <div class="panel-head">
+          <h3>物流进展填报</h3>
+          <small>/logistics-progress/</small>
+        </div>
+        <div class="module-frame">
+          <iframe src="/logistics-progress/" title="物流进展填报"></iframe>
+        </div>
+        <div class="footer-row">
+          <span>内部成员在此填报；企业外成员使用对外链接 /logistics-fill/。</span>
+          <a href="/logistics-progress/" target="_self">打开完整页面</a>
+        </div>
+      </section>
+    `;
+  }
+
+  if (active.id === 'logistics-records') {
+    return `
+      <section class="panel work-panel">
+        <div class="panel-head">
+          <h3>物流提交记录</h3>
+          <small>/logistics-progress/records</small>
+        </div>
+        <div class="module-frame">
+          <iframe src="/logistics-progress/records" title="物流提交记录"></iframe>
+        </div>
+        <div class="footer-row">
+          <span>汇总内部与对外链接的提交及生成的明细（当前不发企微群）。</span>
+          <a href="/logistics-progress/records" target="_self">打开完整页面</a>
+        </div>
+      </section>
+    `;
+  }
   if (active.id === 'amazon-ads') {
     return amazonAdsPanel();
   }
